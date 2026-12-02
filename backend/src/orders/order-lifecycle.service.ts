@@ -3,7 +3,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { StorageCleanupService } from '../storage/storage-cleanup.service';
 import { ProductionFilesService } from './production-files.service';
 import { OrdersService } from './orders.service';
-import { CLEANUP_DELAY_MS, CLEANUP_TAG, COMPLETE_TAG, LIFECYCLE_STATUSES, lifecycleEligible } from './order-lifecycle.policy';
+import { attachmentCleanupEligible, CLEANUP_DELAY_MS, COMPLETE_TAG, LIFECYCLE_STATUSES, lifecycleEligible } from './order-lifecycle.policy';
 import { imagePreviewKeys } from '../storage/image-preview';
 
 @Injectable()
@@ -27,7 +27,18 @@ export class OrderLifecycleService {
       if (!info) return;
       const context = { orderId: row.orderId, orderNumber: info.order.orderNumber, kind,
         tagName: completion ? 'Будет завершён' : 'Вложения удалены' };
-      if (lifecycleEligible(info.orderStatusId, info.rawPayload, new Date(), completion)) {
+      const now = new Date();
+      if (!completion && info.orderStatusId === LIFECYCLE_STATUSES.cancelled && info.orderStatusEnteredAt === null) {
+        // Start measuring a legacy cancellation at its first observed scan.
+        await tx.bluesalesOrderInfo.update({
+          where: { orderId: row.orderId }, data: { orderStatusEnteredAt: now },
+        });
+        info.orderStatusEnteredAt = now;
+      }
+      const eligible = completion
+        ? lifecycleEligible(info.orderStatusId, info.rawPayload, now, true)
+        : attachmentCleanupEligible(info, now);
+      if (eligible) {
         const previous = await tx.orderSystemTag.findUnique({ where: { orderId_kind: { orderId: row.orderId, kind } } });
         const tag = await tx.orderSystemTag.upsert({ where: { orderId_kind: { orderId: row.orderId, kind } },
           create: { orderId: row.orderId, kind }, update: {} });
@@ -84,7 +95,8 @@ export class OrderLifecycleService {
       await tx.$queryRaw`SELECT "orderId" FROM "BluesalesOrderInfo" WHERE "orderId" = ${orderId} FOR UPDATE`;
       const info = await tx.bluesalesOrderInfo.findUnique({ where: { orderId }, include: { order: { select: { orderNumber: true } } } });
       const tag = await tx.orderSystemTag.findUnique({ where: { id: tagId } });
-      if (!info || !tag || tag.completedAt || tag.markedAt.getTime() >= Date.now() - CLEANUP_DELAY_MS || !lifecycleEligible(info.orderStatusId, info.rawPayload)) return;
+      const now = new Date();
+      if (!info || !tag || tag.completedAt || tag.markedAt.getTime() >= now.getTime() - CLEANUP_DELAY_MS || !attachmentCleanupEligible(info, now)) return;
       const where = { OR: [{ printPhotoOrderId: orderId }, { message: { orderId } }] };
       const attachments = await tx.attachment.findMany({ where, orderBy: { id: 'asc' }, take: 100 });
       const ids = attachments.map((a) => a.id);

@@ -1,6 +1,6 @@
 require('ts-node/register/transpile-only');
 const assert = require('node:assert/strict');
-const { lifecycleEligible, LIFECYCLE_STATUSES: s } = require('../src/orders/order-lifecycle.policy');
+const { attachmentCleanupEligible, lifecycleEligible, LIFECYCLE_STATUSES: s } = require('../src/orders/order-lifecycle.policy');
 const payload = value => ({ customFields: [{ fieldName: 'Дедлайн отправки', value }] });
 const now = new Date('2026-11-04T10:00:00Z');
 assert.equal(lifecycleEligible(s.ready, payload('03.09.2026'), now), true);
@@ -15,7 +15,21 @@ assert.equal(lifecycleEligible(s.delivered, payload('01.01.2026'), now, true), t
 assert.equal(lifecycleEligible(s.ready, payload('2026-02-28'), new Date('2026-04-30T10:00:00Z')), false);
 assert.equal(lifecycleEligible(s.ready, payload('2026-02-27'), new Date('2026-04-30T10:00:00Z')), true);
 assert.equal(lifecycleEligible(s.ready, {}, now), false);
-console.log('Lifecycle policy: 12 assertions passed');
+const cancelled = { orderStatusId: s.cancelled, rawPayload: {} };
+assert.equal(attachmentCleanupEligible({
+  ...cancelled, orderStatusEnteredAt: new Date('2026-09-03T20:59:59Z'),
+}, now), true, 'an old cancellation is eligible even without a deadline');
+assert.equal(attachmentCleanupEligible({
+  ...cancelled, orderStatusEnteredAt: new Date('2026-09-03T21:00:00Z'),
+}, now), false, 'the cutoff date is exclusive in Moscow time');
+assert.equal(attachmentCleanupEligible({
+  ...cancelled, orderStatusId: s.ready, orderStatusEnteredAt: new Date('2026-09-01'),
+}, now), false, 'the time in status rule applies only to cancellations');
+assert.equal(attachmentCleanupEligible({ ...cancelled, orderStatusEnteredAt: null }, now), false);
+assert.equal(attachmentCleanupEligible({
+  ...cancelled, orderStatusEnteredAt: null, rawPayload: payload('03.09.2026'),
+}, now), true, 'the original deadline rule also works for cancellations');
+console.log('Lifecycle policy assertions passed');
 
 const { OrderLifecycleService } = require('../src/orders/order-lifecycle.service');
 const { CLEANUP_TAG, COMPLETE_TAG } = require('../src/orders/order-lifecycle.policy');
@@ -46,6 +60,27 @@ const { CLEANUP_TAG, COMPLETE_TAG } = require('../src/orders/order-lifecycle.pol
   assert.ok(Math.abs(Date.now() - query.where.markedAt.lt.getTime() - 7 * 86400000) < 5000);
   await service.tick(COMPLETE_TAG, false);
   assert.equal(calls.filter(c => c[0] === 'mark').at(-1)[1].create.kind, COMPLETE_TAG);
+
+  info.rawPayload = {};
+  info.orderStatusId = s.cancelled;
+  info.orderStatusEnteredAt = null;
+  savedTags.clear();
+  db.bluesalesOrderInfo.update = async q => calls.push(['observe', q]);
+  const marksBeforeObservation = calls.filter(c => c[0] === 'mark').length;
+  await service.tick(CLEANUP_TAG, false);
+  const observed = calls.find(c => c[0] === 'observe')[1];
+  assert.deepEqual(observed.where, { orderId: 1 });
+  assert.ok(Math.abs(Date.now() - observed.data.orderStatusEnteredAt.getTime()) < 5000);
+  assert.equal(calls.filter(c => c[0] === 'mark').length, marksBeforeObservation);
+  await service.tick(CLEANUP_TAG, false);
+  assert.equal(calls.filter(c => c[0] === 'observe').length, 1, 'repeated scans preserve the first observation');
+
+  info.orderStatusEnteredAt = new Date('2020-01-01');
+  await service.tick(COMPLETE_TAG, false);
+  assert.equal(calls.filter(c => c[0] === 'mark').length, marksBeforeObservation);
+  await service.tick(CLEANUP_TAG, false);
+  assert.equal(calls.filter(c => c[0] === 'mark').length, marksBeforeObservation + 1);
+  assert.equal(calls.filter(c => c[0] === 'mark').at(-1)[1].create.kind, CLEANUP_TAG);
   const previousMarked = new Date('2020-01-01');
   db.orderSystemTag.upsert = async () => ({ id: 5, markedAt: previousMarked, completedAt: new Date('2020-01-09') });
   db.orderSystemTag.update = async q => calls.push(['rearm', q]);

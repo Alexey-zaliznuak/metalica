@@ -73,9 +73,21 @@ async function main() {
   assert.ok(f.tag.completedAt instanceof Date);
   assert.deepEqual(f.attachments().map((a) => a.id), [200]);
 
+  const cancelled = fixture();
+  cancelled.info.orderStatusId = LIFECYCLE_STATUSES.cancelled;
+  cancelled.info.orderStatusEnteredAt = new Date('2020-01-01');
+  cancelled.info.rawPayload = {};
+  await cancelled.service.deleteBatch(1, 1);
+  assert.equal(cancelled.attachments().filter((a) => a.printPhotoOrderId === 1).length, 1);
+
   for (const invalidate of [
     (x) => { x.info.orderStatusId = -1; },
     (x) => { x.info.rawPayload = {}; },
+    (x) => {
+      x.info.orderStatusId = LIFECYCLE_STATUSES.cancelled;
+      x.info.orderStatusEnteredAt = new Date();
+      x.info.rawPayload = {};
+    },
     (x) => { x.tag.markedAt = new Date(); },
     (x) => { x.tag.completedAt = new Date(); },
   ]) {
