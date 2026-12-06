@@ -36,6 +36,7 @@ import { useState, type ReactNode } from 'react'
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import type { OrderCountry, UserScope } from '../api/types'
 import { useAuth } from '../auth/AuthContext'
+import { useNotifications } from '../notifications/NotificationsContext'
 import { canManageArtistShifts, hasScope, roleLabel } from '../utils'
 
 interface NavItem {
@@ -282,6 +283,7 @@ export default function AppLayout({
   orderCountry?: OrderCountryPicker
 }) {
   const { user, logout } = useAuth()
+  const { setMobileBellSlot } = useNotifications()
   const navigate = useNavigate()
   const location = useLocation()
   const isOrdersBoardPage = location.pathname === '/orders'
@@ -344,14 +346,15 @@ export default function AppLayout({
             to="/orders"
             sx={{
               mr: { xs: 0, lg: 0.75 },
-              flexShrink: 0,
+              flexShrink: { xs: 1, sm: 0 },
+              minWidth: 0,
               whiteSpace: 'nowrap',
               textDecoration: 'none',
               color: 'inherit',
             }}
           >
-            <Box sx={{ lineHeight: 1.05 }}>
-              <Typography sx={{ fontWeight: 800, fontSize: 16 }}>
+            <Box sx={{ lineHeight: 1.05, minWidth: 0 }}>
+              <Typography noWrap sx={{ fontWeight: 800, fontSize: 16 }}>
                 Металлити
               </Typography>
               <Typography sx={{ fontSize: 10, opacity: 0.8, display: { xs: 'none', sm: 'block' } }}>
@@ -381,6 +384,8 @@ export default function AppLayout({
 
           {/* Spacer for mobile/tablet where the horizontal nav is hidden */}
           <Box sx={{ flexGrow: 1, display: { xs: 'block', lg: 'none' } }} />
+
+          <Box ref={setMobileBellSlot} sx={{ display: { xs: 'flex', lg: 'none' }, flexShrink: 0 }} />
 
           {user && (
             <Stack

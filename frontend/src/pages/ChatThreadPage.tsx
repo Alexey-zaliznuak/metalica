@@ -763,6 +763,7 @@ export default function ChatThreadPage() {
           />
           <Button
             variant="contained"
+            aria-label="Отправить"
             onClick={() => void handleSend()}
             disabled={!canSend}
             endIcon={sending ? <CircularProgress size={16} color="inherit" /> : <SendIcon />}

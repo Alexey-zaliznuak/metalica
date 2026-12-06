@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
+import { createPortal } from 'react-dom'
 import {
   Badge,
   Box,
@@ -12,6 +13,8 @@ import {
   Popover,
   Stack,
   Typography,
+  useMediaQuery,
+  useTheme,
 } from '@mui/material'
 import NotificationsIcon from '@mui/icons-material/Notifications'
 import ForumOutlinedIcon from '@mui/icons-material/ForumOutlined'
@@ -102,8 +105,10 @@ function NotificationRow({ item }: { item: AppNotification }) {
 }
 
 export default function NotificationBell() {
-  const { unreadCount, toasts, dismissToast, markOneRead, markAllRead } = useNotifications()
+  const { unreadCount, toasts, mobileBellSlot, dismissToast, markOneRead, markAllRead } = useNotifications()
   const location = useLocation()
+  const theme = useTheme()
+  const inHeader = useMediaQuery(theme.breakpoints.down('lg'))
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null)
   const [items, setItems] = useState<AppNotification[]>([])
   const [nextCursor, setNextCursor] = useState<number | null>(null)
@@ -113,7 +118,6 @@ export default function NotificationBell() {
   const [error, setError] = useState<string | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
   const sentinelRef = useRef<HTMLDivElement | null>(null)
-  const buttonRef = useRef<HTMLButtonElement | null>(null)
   const open = Boolean(anchorEl)
 
   const loadPage = useCallback(async (cursor?: number | null) => {
@@ -183,10 +187,10 @@ export default function NotificationBell() {
     return () => observer.disconnect()
   }, [loadMore, open, items.length])
 
-  // Смена роута (клик по ссылке в списке / навигация) — закрыть popover.
+  // При навигации и смене расположения кнопки закрываем список со старым якорем.
   useEffect(() => {
     setAnchorEl(null)
-  }, [location.pathname])
+  }, [inHeader, location.pathname, mobileBellSlot])
 
   const handleToastRead = async (toastKey: string, notificationId: number) => {
     dismissToast(toastKey)
@@ -197,28 +201,52 @@ export default function NotificationBell() {
     }
   }
 
-  return (
-    <>
-      {/* Кнопка в фиксированной точке — тосты абсолютом над ней, иначе Popover
-          прыгает при появлении/исчезновении тостов и не закрывается. */}
-      <Box
+  const bell = (
+    <Badge
+      badgeContent={unreadCount > 99 ? '99+' : unreadCount}
+      color="error"
+      overlap="circular"
+      invisible={unreadCount <= 0}
+      sx={inHeader ? undefined : {
+        position: 'fixed', right: 24, bottom: 24, zIndex: theme.zIndex.snackbar,
+      }}
+    >
+      <IconButton
+        onClick={(event) => void openBell(event)}
+        aria-label="Уведомления"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={open ? 'notification-bell-dialog' : undefined}
         sx={{
-          position: 'fixed',
-          right: { xs: 16, sm: 24 },
-          bottom: { xs: 16, sm: 24 },
-          zIndex: (theme) => theme.zIndex.snackbar,
-          width: 56,
-          height: 56,
+          width: inHeader ? 40 : 56,
+          height: inHeader ? 40 : 56,
+          color: 'primary.contrastText',
+          ...(inHeader ? {} : {
+            bgcolor: BRAND.main,
+            boxShadow: 4,
+            '&:hover': { bgcolor: BRAND.deep },
+          }),
         }}
       >
+        <NotificationsIcon />
+      </IconButton>
+    </Badge>
+  )
+
+  return (
+    <>
+      {inHeader ? mobileBellSlot && createPortal(bell, mobileBellSlot) : bell}
+      {toasts.length > 0 && (
         <Stack
           spacing={1}
           sx={{
-            position: 'absolute',
-            right: 0,
-            bottom: 64,
+            position: 'fixed',
+            right: { xs: 16, sm: 24 },
+            top: { xs: 64, sm: 72, lg: 'auto' },
+            bottom: { lg: 88 },
             width: { xs: 280, sm: 320 },
-            pointerEvents: toasts.length > 0 ? 'auto' : 'none',
+            maxWidth: 'calc(100vw - 32px)',
+            zIndex: { xs: theme.zIndex.appBar + 1, lg: theme.zIndex.snackbar },
           }}
         >
           {toasts.map((toast) => (
@@ -262,31 +290,7 @@ export default function NotificationBell() {
             </Fade>
           ))}
         </Stack>
-
-        <Badge
-          badgeContent={unreadCount > 99 ? '99+' : unreadCount}
-          color="error"
-          overlap="circular"
-          invisible={unreadCount <= 0}
-          sx={{ position: 'absolute', right: 0, bottom: 0 }}
-        >
-          <IconButton
-            ref={buttonRef}
-            onClick={(e) => void openBell(e)}
-            aria-label="Уведомления"
-            sx={{
-              width: 56,
-              height: 56,
-              bgcolor: BRAND.main,
-              color: '#fff',
-              boxShadow: 4,
-              '&:hover': { bgcolor: BRAND.deep },
-            }}
-          >
-            <NotificationsIcon />
-          </IconButton>
-        </Badge>
-      </Box>
+      )}
 
       <Popover
         open={open}
@@ -295,10 +299,13 @@ export default function NotificationBell() {
         disableRestoreFocus
         // Иначе MUI убирает scrollbar у body и fixed-кнопка прыгает влево/вправо.
         disableScrollLock
-        anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
-        transformOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+        anchorOrigin={{ vertical: inHeader ? 'bottom' : 'top', horizontal: 'right' }}
+        transformOrigin={{ vertical: inHeader ? 'top' : 'bottom', horizontal: 'right' }}
         slotProps={{
           paper: {
+            id: 'notification-bell-dialog',
+            role: 'dialog',
+            'aria-label': 'Уведомления',
             sx: {
               width: { xs: 320, sm: 380 },
               maxHeight: 440,

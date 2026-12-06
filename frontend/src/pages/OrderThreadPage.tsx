@@ -2696,6 +2696,7 @@ export default function OrderThreadPage() {
           />
           <Button
             variant="contained"
+            aria-label="Отправить"
             endIcon={
               sending ? (
                 <CircularProgress size={16} color="inherit" />

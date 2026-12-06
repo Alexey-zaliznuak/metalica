@@ -31,6 +31,8 @@ type ToastItem = {
 type NotificationsContextValue = {
   unreadCount: number
   toasts: ToastItem[]
+  mobileBellSlot: HTMLElement | null
+  setMobileBellSlot: (element: HTMLElement | null) => void
   dismissToast: (key: string) => void
   markOneRead: (notificationId: number) => Promise<void>
   markAllRead: () => Promise<void>
@@ -43,6 +45,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
   const { token, user } = useAuth()
   const [unreadCount, setUnreadCount] = useState(0)
   const [toasts, setToasts] = useState<ToastItem[]>([])
+  const [mobileBellSlot, setMobileBellSlot] = useState<HTMLElement | null>(null)
   const socketRef = useRef<Socket | null>(null)
   const toastTimersRef = useRef<Map<string, number>>(new Map())
   const soundWhileUnread = isSoundWhileUnreadEnabled(user?.frontendSettings)
@@ -139,12 +142,14 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
     () => ({
       unreadCount,
       toasts,
+      mobileBellSlot,
+      setMobileBellSlot,
       dismissToast,
       markOneRead,
       markAllRead,
       setUnreadCount,
     }),
-    [dismissToast, markAllRead, markOneRead, toasts, unreadCount],
+    [dismissToast, markAllRead, markOneRead, mobileBellSlot, toasts, unreadCount],
   )
 
   return (
