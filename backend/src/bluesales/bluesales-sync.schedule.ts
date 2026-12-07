@@ -7,13 +7,15 @@ export type BluesalesSyncPhase =
   | 'paused'
   | 'morning';
 
+export type BluesalesPauseMultiplier = 1 | 1.5 | 3;
+
 export interface BluesalesSyncSchedule {
   dateKey: string;
   hour: number;
   phase: BluesalesSyncPhase;
   ordersEnabled: boolean;
   leadsEnabled: boolean;
-  pauseMultiplier: 1 | 3;
+  pauseMultiplier: BluesalesPauseMultiplier;
 }
 
 export interface ZonedDateParts {
@@ -55,10 +57,15 @@ export function syncDateKey(
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
+export function bluesalesPauseMultiplier(hour: number): BluesalesPauseMultiplier {
+  if (hour >= 1 && hour < 6) return 1.5;
+  return hour < 9 ? 3 : 1;
+}
+
 /**
  * Расписание фонового синка BlueSales:
  *  - 00:00–01:00 — заказы и лиды, паузы x3;
- *  - 01:00–06:00 — все синки выключены;
+ *  - 01:00–06:00 — заказы и лиды, паузы x1.5;
  *  - 06:00–09:00 — заказы и лиды, паузы x3;
  *  - 09:00–00:00 — полный режим.
  */
@@ -68,25 +75,12 @@ export function getBluesalesSyncSchedule(
 ): BluesalesSyncSchedule {
   const { hour } = datePartsInZone(now, timeZone);
   const dateKey = syncDateKey(now, timeZone);
-  const slow = hour < 9;
-
-  if (hour >= 1 && hour < 6) {
-    return {
-      dateKey,
-      hour,
-      phase: 'paused',
-      ordersEnabled: false,
-      leadsEnabled: false,
-      pauseMultiplier: 3,
-    };
-  }
-
   return {
     dateKey,
     hour,
-    phase: hour >= 6 && hour < 9 ? 'morning' : slow ? 'night' : 'day',
+    phase: hour < 6 ? 'night' : hour < 9 ? 'morning' : 'day',
     ordersEnabled: true,
     leadsEnabled: true,
-    pauseMultiplier: slow ? 3 : 1,
+    pauseMultiplier: bluesalesPauseMultiplier(hour),
   };
 }

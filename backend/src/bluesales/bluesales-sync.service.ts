@@ -18,6 +18,7 @@ import {
 import {
   BLUESALES_SYNC_TIME_ZONE,
   getBluesalesSyncSchedule,
+  type BluesalesPauseMultiplier,
 } from './bluesales-sync.schedule';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -89,7 +90,10 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
   /** Защита от параллельного запуска периодического добора. */
   private backfillRunning = false;
   /** Счётчики позволяют замедлить cron-задачи вместе с постоянными циклами. */
-  private readonly slowCronTicks = { fast: 0, lead: 0, backfill: 0 };
+  private readonly slowCronTicks: Partial<Record<'fast' | 'lead' | 'backfill', {
+    multiplier: BluesalesPauseMultiplier;
+    remaining: number;
+  }>> = {};
   /** Флаг остановки фонового цикла (выставляется при shutdown). */
   private loopActive = false;
   /** Ручные обновления с карточки заказа: id заказа → в работе по одному. */
@@ -146,7 +150,7 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
         ` + refresh-loop заказов + loop лидов` +
         ` + backfill "${BACKFILL_CRON}" за ${this.backfillDays} дн.` +
         ` + ночные паузы x3 (00:00–01:00 и 06:00–09:00 ${BLUESALES_SYNC_TIME_ZONE})` +
-        ` + все синки выключены с 01:00 до 06:00` +
+        ` + паузы x1.5 с 01:00 до 06:00 ${BLUESALES_SYNC_TIME_ZONE}` +
         (this.fullSyncOnStartup ? ` + полный синк при старте за ${this.fullSyncDays} дн.` : ''),
     );
     this.loopActive = true;
@@ -301,7 +305,7 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
 
   async runFastSync(): Promise<{ orders: number }> {
     const schedule = this.currentSyncSchedule();
-    if (schedule.phase === 'paused' || !schedule.ordersEnabled) return { orders: 0 };
+    if (!schedule.ordersEnabled) return { orders: 0 };
     const now = new Date();
     const dateFrom = new Date(now.getTime() - this.fastSyncOverlapMinutes * 60 * 1000);
 
@@ -309,7 +313,7 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
     // наблюдения фиксируем до сетевого вызова, а не после него.
     const statusObservedAt = new Date();
     const bsOrders = await this.api.getOrders(dateFrom, now);
-    if (this.currentSyncSchedule().phase === 'paused') return { orders: 0 };
+    if (!this.currentSyncSchedule().ordersEnabled) return { orders: 0 };
     const leadIds = new Set<number>();
     let synced = 0;
 
@@ -381,7 +385,7 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
 
   async runLeadSync(): Promise<{ leads: number }> {
     const schedule = this.currentSyncSchedule();
-    if (schedule.phase === 'paused' || !schedule.leadsEnabled) return { leads: 0 };
+    if (!schedule.leadsEnabled) return { leads: 0 };
     const now = new Date();
     const dateFrom = new Date(now.getTime() - this.fastSyncOverlapMinutes * 60 * 1000);
     const customers = await this.api.getCustomers({
@@ -684,7 +688,7 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
    * единственную сессию BlueSales (её делят refresh-loop и запросы менеджеров).
    */
   private async runFullSync(): Promise<void> {
-    if (this.currentSyncSchedule().phase === 'paused') return;
+    if (!this.inboundSyncEnabled) return;
     const now = new Date();
     const from = new Date(now.getTime() - this.fullSyncDays * DAY_MS);
     this.logger.log(
@@ -696,7 +700,7 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
     let windowTo = now;
 
     while (this.loopActive && windowTo.getTime() > from.getTime()) {
-      if (this.currentSyncSchedule().phase === 'paused') break;
+      if (!this.inboundSyncEnabled) break;
       const windowFrom = new Date(
         Math.max(from.getTime(), windowTo.getTime() - this.fullSyncWindowDays * DAY_MS),
       );
@@ -1890,11 +1894,7 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
-  /**
-   * С 00:00 до 01:00 и с 06:00 до 09:00 в часовом поясе синка фоновые обращения к BlueSales
-   * выполняются в три раза реже. Проверяем расписание перед каждой паузой, поэтому
-   * переключение режима не требует перезапуска приложения.
-   */
+  /** Пересчитываем ночной множитель перед каждой паузой. */
   private sleepBeforeNextBsRefresh(baseMs: number): Promise<void> {
     return this.sleep(baseMs * this.currentSyncSchedule().pauseMultiplier);
   }
@@ -1909,18 +1909,16 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  /** В медленном режиме cron-задача выполняется только на каждом третьем тике. */
+  /** При x1.5 выполняем два запуска за три тика, при x3 — один за три. */
   private shouldRunScheduledSync(
     task: keyof typeof this.slowCronTicks,
-    multiplier: 1 | 3,
+    multiplier: BluesalesPauseMultiplier,
   ): boolean {
-    if (multiplier === 1) {
-      this.slowCronTicks[task] = 0;
-      return true;
-    }
-    const tick = this.slowCronTicks[task];
-    this.slowCronTicks[task] = (tick + 1) % multiplier;
-    return tick === 0;
+    const previous = this.slowCronTicks[task];
+    const remaining = previous?.multiplier === multiplier ? previous.remaining : 0;
+    const run = remaining <= 0;
+    this.slowCronTicks[task] = { multiplier, remaining: remaining + (run ? multiplier : 0) - 1 };
+    return run;
   }
 
   private formatDuration(ms: number): string {

@@ -2,7 +2,6 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash } from 'crypto';
 import { performance } from 'perf_hooks';
-import { getBluesalesSyncSchedule } from './bluesales-sync.schedule';
 import { AsyncLocalStorage } from 'async_hooks';
 import { BluesalesMetricsService } from './bluesales-metrics.service';
 import { BluesalesInboundSyncService } from './bluesales-inbound-sync';
@@ -45,7 +44,7 @@ export class BluesalesConnectionError extends BluesalesHttpError {}
 export class BluesalesTimeoutError extends BluesalesHttpError {}
 /** Исчерпан лимит ожидания org-lock/сессии BlueSales — транзиентная. */
 export class BluesalesBusyError extends BluesalesError {}
-/** Плановая ночная пауза: повторить синк можно после 06:00. */
+/** Входящий импорт отключён администратором. */
 export class BluesalesSyncPausedError extends BluesalesError {}
 
 /**
@@ -394,18 +393,13 @@ export class BluesalesApiService {
 
     await this.waitForRequestGap();
 
-    // Проверяем после ожидания очереди/паузы и на каждой повторной попытке.
-    // Это останавливает и постраничные выгрузки, начатые до 01:00.
+    // Учитываем отключение входящего импорта после ожидания очереди и на повторах.
     if (
       respectSyncSchedule &&
-      (method === 'orders.get' || method === 'customers.get')
+      (method === 'orders.get' || method === 'customers.get') &&
+      !this.inboundSync.enabled
     ) {
-      if (!this.inboundSync.enabled) {
-        throw new BluesalesSyncPausedError('Импорт из BlueSales отключён администратором в API-метриках');
-      }
-      if (getBluesalesSyncSchedule().phase === 'paused') {
-        throw new BluesalesSyncPausedError('Синхронизация BlueSales приостановлена с 01:00 до 06:00');
-      }
+      throw new BluesalesSyncPausedError('Импорт из BlueSales отключён администратором в API-метриках');
     }
 
     const requestBody = JSON.stringify(data ?? null);

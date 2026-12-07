@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 process.env.BLUESALES_SYNC_TIME_ZONE = 'Europe/Moscow';
 const { getBluesalesSyncSchedule } = require('../dist/bluesales/bluesales-sync.schedule');
 const { BluesalesSyncService } = require('../dist/bluesales/bluesales-sync.service');
-const { BluesalesApiService, BluesalesSyncPausedError } = require('../dist/bluesales/bluesales-api.service');
+const { BluesalesApiService } = require('../dist/bluesales/bluesales-api.service');
 
 const at = (time) => new Date(`2026-09-15T${time}+03:00`);
 const config = { get: (key, fallback) => ({ BLUESALES_LOGIN: 'test', BLUESALES_PASSWORD: 'test' })[key] ?? fallback };
@@ -17,12 +17,12 @@ function syncService() {
   return service;
 }
 
-test('Moscow schedule stops at 01:00 and resumes at 06:00, keeping daytime and slow modes', () => {
+test('Moscow schedule keeps all syncs enabled and changes the multiplier at each boundary', () => {
   for (const [time, phase, enabled, multiplier] of [
     ['00:59:59.999', 'night', true, 3],
-    ['01:00:00', 'paused', false, 3],
-    ['02:00:00', 'paused', false, 3],
-    ['05:59:59.999', 'paused', false, 3],
+    ['01:00:00', 'night', true, 1.5],
+    ['02:00:00', 'night', true, 1.5],
+    ['05:59:59.999', 'night', true, 1.5],
     ['06:00:00', 'morning', true, 3],
     ['08:59:59', 'morning', true, 3],
     ['09:00:00', 'day', true, 1],
@@ -39,74 +39,77 @@ test('Moscow schedule stops at 01:00 and resumes at 06:00, keeping daytime and s
   }
 });
 
-test('cron, direct and startup syncs do no work during the pause', async (t) => {
+test('nightly cron jobs run two times in three ticks', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: at('02:00:00') });
   const service = syncService();
-  await service.handleFastSync();
-  await service.handleLeadSync();
-  await service.handleRecentBackfill();
-  assert.deepEqual(await service.runFastSync(), { orders: 0 });
-  assert.deepEqual(await service.runLeadSync(), { leads: 0 });
-  await service.runFullSync();
-  assert.equal(await service.syncOrdersWindow(at('00:00:00'), at('02:00:00')), 0);
-  assert.equal(await service.syncLeadsWindow(at('00:00:00'), at('02:00:00')), 0);
+  for (const [handler, job] of [
+    ['handleFastSync', 'runFastSync'],
+    ['handleLeadSync', 'runLeadSync'],
+    ['handleRecentBackfill', 'runRecentBackfill'],
+  ]) {
+    let runs = 0;
+    service[job] = async () => { runs++; };
+    for (let tick = 0; tick < 6; tick++) await service[handler]();
+    assert.equal(runs, 4, handler);
+  }
 });
 
-test('all continuous loops wait at night and resume after 06:00', async (t) => {
+test('continuous BlueSales loops process batches at night and use a 1.5x delay', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: at('02:00:00') });
-  for (const [loop, batch] of [
-    ['runRefreshLoop', 'refreshBatch'],
-    ['runLeadsLoop', 'refreshLeadsBatch'],
-    ['runSketchBackfillLoop', 'sketchBackfillBatch'],
+  for (const [loop, batch, pause] of [
+    ['runRefreshLoop', 'refreshBatch', 'refreshPauseMs'],
+    ['runLeadsLoop', 'refreshLeadsBatch', 'leadsPauseMs'],
   ]) {
-    t.mock.timers.setTime(at('02:00:00').getTime());
     const service = syncService();
     let calls = 0;
-    service[batch] = async () => { calls++; service.loopActive = false; return 0; };
-    service.sleep = async () => {
-      if (service.loopActive) {
-        assert.equal(calls, 0);
-        t.mock.timers.setTime(at('06:00:00').getTime());
-      }
+    service[batch] = async () => { calls++; return 0; };
+    service.sleep = async (ms) => {
+      assert.equal(calls, 1);
+      assert.equal(ms, service[pause] * 1.5);
+      service.loopActive = false;
     };
     await service[loop]();
     assert.equal(calls, 1, loop);
   }
 });
 
-test('manual refresh stays queued until morning', async (t) => {
+test('manual refresh runs at night', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: at('02:00:00') });
   const service = syncService();
   const refreshed = [];
   service.pendingManualRefreshIds.add(42);
   service.refreshSingleOrder = async (id) => refreshed.push(id);
-  service.sleep = async () => {
-    assert.deepEqual(refreshed, []);
-    assert.equal(service.pendingManualRefreshIds.has(42), true);
-    t.mock.timers.setTime(at('06:00:00').getTime());
-  };
+  service.sleep = async () => assert.fail('Manual refresh should not wait for morning');
   await service.pumpManualRefreshes();
   assert.deepEqual(refreshed, [42]);
 });
 
-test('an orders response arriving after 01:00 is not applied', async (t) => {
+test('an orders response arriving after 01:00 is applied', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: at('00:59:59') });
   const service = syncService();
   service.api.getOrders = async () => {
     t.mock.timers.setTime(at('01:00:00').getTime());
     return [{ id: 1 }];
   };
-  assert.deepEqual(await service.runFastSync(), { orders: 0 });
+  service.prisma = { bluesalesOrderInfo: { findMany: async () => [] } };
+  service.syncReferenceDictionaries = async () => {};
+  service.upsertLead = async () => null;
+  const updated = [];
+  service.upsertOrder = async (order) => updated.push(order.id);
+  service.syncOrderArtistsToBluesales = async () => {};
+  assert.deepEqual(await service.runFastSync(), { orders: 1 });
+  assert.deepEqual(updated, [1]);
 });
 
-test('a leads response arriving after 01:00 is not applied', async (t) => {
+test('a leads response arriving after 01:00 is applied', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: at('00:59:59') });
   const service = syncService();
   service.api.getCustomers = async () => {
     t.mock.timers.setTime(at('01:00:00').getTime());
     return [{ id: 1 }];
   };
-  assert.deepEqual(await service.runLeadSync(), { leads: 0 });
+  service.upsertLeads = async (customers) => { assert.deepEqual(customers, [{ id: 1 }]); return 1; };
+  assert.deepEqual(await service.runLeadSync(), { leads: 1 });
 });
 
 test('order and lead incremental syncs use separate request labels', async (t) => {
@@ -128,34 +131,28 @@ test('order and lead incremental syncs use separate request labels', async (t) =
   assert.deepEqual(labels, ['fast-sync', 'lead-fast-sync']);
 });
 
-test('API blocks queued sync reads at the boundary and resumes at 06:00', async (t) => {
+test('API allows queued sync reads at the 01:00 boundary', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: at('00:59:59') });
   const api = new BluesalesApiService(config, { recordSuccess: async () => {} }, { enabled: true });
   api.waitForRequestGap = async () => t.mock.timers.setTime(at('01:00:00').getTime());
   const fetch = t.mock.method(global, 'fetch', async () => ({ status: 200, text: async () => '{}' }));
-  await assert.rejects(api.getOrdersByIds([1]), BluesalesSyncPausedError);
-  await assert.rejects(api.getCustomersByIds([1]), BluesalesSyncPausedError);
-  await assert.rejects(api.getOrdersByIds([1], 'interactive', true), BluesalesSyncPausedError);
-  assert.equal(fetch.mock.callCount(), 0);
-  // Status-change verification is a user action, not an import/sync.
-  assert.deepEqual(await api.getOrdersByIds([1], 'interactive'), []);
-  assert.equal(fetch.mock.callCount(), 1);
-  api.waitForRequestGap = async () => {};
-  t.mock.timers.setTime(at('06:00:00').getTime());
   assert.deepEqual(await api.getOrdersByIds([1]), []);
-  assert.equal(fetch.mock.callCount(), 2);
+  assert.deepEqual(await api.getCustomersByIds([1]), []);
+  assert.deepEqual(await api.getOrdersByIds([1], 'interactive', true), []);
+  assert.deepEqual(await api.getOrdersByIds([1], 'interactive'), []);
+  assert.equal(fetch.mock.callCount(), 4);
 });
 
-test('pagination cannot send a new page after 01:00', async (t) => {
+test('pagination can send a new page after 01:00', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: at('00:59:59') });
   const api = new BluesalesApiService(config, { recordSuccess: async () => {} }, { enabled: true });
   api.waitForRequestGap = async () => {};
   const fetch = t.mock.method(global, 'fetch', async () => {
     t.mock.timers.setTime(at('01:00:00').getTime());
-    return { status: 200, text: async () => JSON.stringify({ count: 1, notReturnedCount: 10, orders: [{ id: 1 }] }) };
+    return { status: 200, text: async () => JSON.stringify({ count: 1, notReturnedCount: 0, orders: [{ id: 1 }] }) };
   });
-  await assert.rejects(api.getOrders(), BluesalesSyncPausedError);
-  assert.equal(fetch.mock.callCount(), 1);
+  assert.deepEqual(await api.getOrders(), [{ id: 1 }]);
+  assert.equal(fetch.mock.callCount(), 2);
 });
 
 test('local artist is sent to BS only when different, with no incoming assignment', async () => {

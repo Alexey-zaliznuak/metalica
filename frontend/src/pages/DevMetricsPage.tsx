@@ -25,7 +25,8 @@ function duration(ms: number) {
 }
 const time = (date: string) => new Date(date).toLocaleTimeString('ru-RU', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit' })
 const dateTime = (date: string) => new Date(date).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
-const currentDate = () => new Date(Math.floor((Date.now() + 2 * HOUR) / (24 * HOUR)) * (24 * HOUR) + HOUR).toISOString().slice(0, 10)
+// At 05:00 Moscow (02:00 UTC) the selected period switches to the new date.
+const currentDate = () => new Date(Date.now() - 2 * HOUR).toISOString().slice(0, 10)
 
 function UsageChart({ data }: { data: DevMetrics }) {
   const start = new Date(data.period.start).getTime()
@@ -43,8 +44,6 @@ function UsageChart({ data }: { data: DevMetrics }) {
     <Box sx={{ overflowX: 'auto' }}>
       <Box component="svg" viewBox="0 0 970 300" role="img" aria-label="Накопленное время успешных запросов и прогноз до конца суток" sx={{ width: '100%', minWidth: 620, display: 'block' }}>
         <defs><linearGradient id="usage-area" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#1591dc" stopOpacity="0.2" /><stop offset="100%" stopColor="#1591dc" stopOpacity="0.01" /></linearGradient></defs>
-        <rect x={52} y={26} width={880 * 5 / 24} height={226} fill="#f1f4f8" rx={6} />
-        <text x={65} y={44} fill="#75869a" fontSize={11}>Пауза синков</text>
         {[0, 0.25, 0.5, 0.75, 1].map((fraction) => <g key={fraction}>
           <line x1={52} x2={932} y1={y(top * fraction * 60_000)} y2={y(top * fraction * 60_000)} stroke="#e5edf5" />
           <text x={42} y={y(top * fraction * 60_000) + 4} textAnchor="end" fill="#75869a" fontSize={11}>{Math.round(top * fraction)}</text>
@@ -56,7 +55,10 @@ function UsageChart({ data }: { data: DevMetrics }) {
         <polyline points={actualPoints} stroke="#1591dc" strokeWidth={3} fill="none" strokeLinejoin="round" />
         {forecastPoints && <polyline points={forecastPoints} stroke="#8a77d8" strokeWidth={2.5} strokeDasharray="7 5" fill="none" />}
         <circle cx={x(now)} cy={y(data.summary.totalMs)} r={5} fill="#1591dc" stroke="white" strokeWidth={2} />
-        {[0, 5, 8, 11, 14, 17, 20, 24].map((hour) => <text key={hour} x={x(start + hour * HOUR)} y={278} textAnchor="middle" fill="#75869a" fontSize={11}>{String((hour + 1) % 24).padStart(2, '0')}:00</text>)}
+        {[0, 4, 8, 12, 16, 20, 24].map((hour) => {
+          const at = start + hour * HOUR
+          return <text key={hour} x={x(at)} y={278} textAnchor="middle" fill="#75869a" fontSize={11}>{time(new Date(at).toISOString())}</text>
+        })}
       </Box>
     </Box>
   )
@@ -110,14 +112,14 @@ function ApiUsageMetrics({ visible }: { visible: boolean }) {
       : forecast?.status === 'below-target' ? 'Не достигнем'
         : forecast?.status === 'closed' ? 'Период завершён' : 'Мало данных'
   const forecastDetail = forecast?.projectedTotalMs != null
-    ? `Ожидается ${duration(forecast.projectedTotalMs)} к 01:00`
+    ? `Ожидается ${duration(forecast.projectedTotalMs)} к 05:00`
     : forecast?.status === 'closed' ? 'Показаны фактические итоги суток'
       : forecast?.status === 'reached' ? 'Суммарно набрано не менее 3 часов'
         : 'Нужно ≥ 15 минут наблюдения и ≥ 5 успешных запросов'
 
   return <Stack spacing={3}>
     <Stack direction={{ xs: 'column', sm: 'row' }} alignItems={{ xs: 'stretch', sm: 'center' }} justifyContent="space-between" gap={2}>
-      <Box><Typography fontWeight={700}>Сутки с 01:00 до 01:00 · Москва</Typography><Typography variant="body2" color="text.secondary">{data ? `${dateTime(data.period.start)} — ${dateTime(data.period.end)}` : 'Выберите период для просмотра'}</Typography></Box>
+      <Box><Typography fontWeight={700}>Сутки с 05:00 до 05:00 · Москва</Typography><Typography variant="body2" color="text.secondary">{data ? `${dateTime(data.period.start)} — ${dateTime(data.period.end)}` : 'Выберите период для просмотра'}</Typography></Box>
       <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
         <IconButton aria-label="Предыдущий период" onClick={() => shiftDate(-1)}><ChevronLeftIcon /></IconButton>
         <TextField type="date" label="Начало периода" size="small" value={selectedDate} onChange={(event) => chooseDate(event.target.value)} InputLabelProps={{ shrink: true }} inputProps={{ max: currentDate(), 'aria-label': 'Дата начала периода' }} />
@@ -141,7 +143,7 @@ function ApiUsageMetrics({ visible }: { visible: boolean }) {
           <Stack direction="row" spacing={2}><Typography variant="caption" sx={{ color: '#1591dc' }}>● Факт</Typography><Typography variant="caption" sx={{ color: '#8a77d8' }}>┄ Прогноз</Typography></Stack>
         </Stack>
         <UsageChart data={data} />
-        <Alert severity="info" icon={false} sx={{ mt: 1 }}>Прогноз приблизительный: темп за последний час, пауза 01:00–06:00 и замедление синков втрое в 06:00–09:00 и 00:00–01:00. Изменение нагрузки и ручные действия могут сдвинуть время.</Alert>
+        <Alert severity="info" icon={false} sx={{ mt: 1 }}>Прогноз учитывает темп за последний час. Фоновые синки замедляются в 1,5 раза с 01:00 до 06:00 и втрое с 00:00 до 01:00 и с 06:00 до 09:00 МСК.</Alert>
       </Card>
       <Card sx={{ p: { xs: 2, md: 3 } }}>
         <Typography variant="h6">На что уходит время</Typography>

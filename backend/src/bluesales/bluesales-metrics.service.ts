@@ -28,31 +28,36 @@ export class BluesalesMetricsService {
     let start = currentStart;
     if (date !== undefined) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new BadRequestException('Дата должна быть в формате YYYY-MM-DD');
-      start = new Date(`${date}T01:00:00+03:00`);
+      start = usagePeriodStart(new Date(`${date}T12:00:00+03:00`));
       if (!Number.isFinite(start.getTime()) || usageDateKey(start) !== date || start > currentStart) {
         throw new BadRequestException('Некорректная дата периода');
       }
     }
     const end = new Date(start.getTime() + DAY_MS);
     const recentFrom = new Date(Math.max(start.getTime(), now.getTime() - HOUR_MS));
+    const historyFrom = new Date(currentStart.getTime() - 13 * DAY_MS);
+    const historyEnd = new Date(currentStart.getTime() + DAY_MS);
+    // Historical rows may have a periodStart based on the old 01:00 cutoff.
+    // Bucket by the request start so every row is counted using the same boundary.
+    const inPeriod = { gte: start, lt: end };
     const groupsQuery = this.prisma.bluesalesRequestMetric.groupBy({
-      by: ['label'], where: { periodStart: start },
+      by: ['label'], where: { startedAt: inPeriod },
       _sum: { durationMs: true }, _count: { _all: true }, _max: { durationMs: true },
     });
-    const historyQuery = this.prisma.bluesalesRequestMetric.groupBy({
-      by: ['periodStart'], orderBy: { periodStart: 'desc' }, take: 14,
-      where: { periodStart: { gte: new Date(currentStart.getTime() - 13 * DAY_MS) } },
-      _sum: { durationMs: true }, _count: { _all: true },
-    });
+    const historyQuery = this.prisma.$queryRaw<Array<{ periodStart: Date; durationMs: number; count: number }>>`
+      SELECT date_bin(INTERVAL '24 hours', "startedAt", ${currentStart}::timestamptz) AS "periodStart",
+             sum("durationMs")::float8 AS "durationMs", count(*)::int AS count
+      FROM "BluesalesRequestMetric" WHERE "startedAt" >= ${historyFrom} AND "startedAt" < ${historyEnd}
+      GROUP BY 1 ORDER BY 1 DESC`;
     const [groups, hours, recent, first, history] = await this.prisma.$transaction([
       groupsQuery,
       this.prisma.$queryRaw<Array<{ hour: number; durationMs: number; count: number }>>`
         SELECT floor(extract(epoch FROM ("startedAt" - ${start}::timestamptz)) / 3600)::int AS hour,
                sum("durationMs")::float8 AS "durationMs", count(*)::int AS count
-        FROM "BluesalesRequestMetric" WHERE "periodStart" = ${start}
+        FROM "BluesalesRequestMetric" WHERE "startedAt" >= ${start} AND "startedAt" < ${end}
         GROUP BY 1 ORDER BY 1`,
       this.prisma.bluesalesRequestMetric.aggregate({
-        where: { periodStart: start, startedAt: { gte: recentFrom, lte: now } },
+        where: { startedAt: { gte: recentFrom, lt: end, lte: now } },
         _sum: { durationMs: true }, _count: { _all: true },
       }),
       this.prisma.bluesalesRequestMetric.findFirst({ orderBy: { startedAt: 'asc' }, select: { startedAt: true } }),
@@ -78,7 +83,7 @@ export class BluesalesMetricsService {
       summary: { totalMs, count, averageMs: count ? Math.round(totalMs / count) : 0, targetMs: USAGE_TARGET_MS, remainingMs: Math.max(0, USAGE_TARGET_MS - totalMs) },
       labels, hourly,
       forecast: usageForecast({ now, periodStart: start, totalMs, recentMs: recent._sum.durationMs ?? 0, recentCount: recent._count._all, observedFrom: first?.startedAt ?? now }),
-      history: history.map((row) => ({ date: usageDateKey(row.periodStart), durationMs: row._sum.durationMs ?? 0, count: row._count._all })),
+      history: history.map((row) => ({ date: usageDateKey(row.periodStart), durationMs: row.durationMs, count: row.count })),
     };
   }
 }
