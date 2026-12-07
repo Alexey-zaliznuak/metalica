@@ -7,6 +7,7 @@ import { AuthProvider } from './auth/AuthContext'
 import ProtectedRoute from './components/ProtectedRoute'
 import AppLayout from './components/AppLayout'
 import LoginPage from './pages/LoginPage'
+import PaymentPage from './pages/PaymentPage'
 import OrdersPage from './pages/OrdersPage'
 import OrderThreadPage from './pages/OrderThreadPage'
 import MetricsPage from './pages/MetricsPage'
@@ -36,6 +37,7 @@ function App() {
         <NotificationsProvider>
           <Routes>
             <Route path="/login" element={<LoginPage />} />
+            <Route path="/payments" element={<PaymentPage />} />
             <Route
               path="/orders"
               element={

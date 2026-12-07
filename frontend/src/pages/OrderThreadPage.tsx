@@ -63,6 +63,7 @@ import {
   logApiError,
 } from '../api/errors'
 import AttachmentSizeBadge from '../components/AttachmentSizeBadge'
+import OrderPaymentButton from '../components/OrderPaymentButton'
 import ProductionDownloadButton from '../components/ProductionDownloadButton'
 import DngAttachmentPreview, {
   isDngAttachment,
@@ -494,6 +495,7 @@ const EVENT_FIELD_LABELS: Record<string, string> = {
 
 // Системная запись лога заказа: по центру ленты, «кто что с чего на что поменял».
 function SystemEventRow({ event }: { event: OrderEvent }) {
+  const isPayment = event.field === 'paymentSucceeded'
   const label = EVENT_FIELD_LABELS[event.field] ?? event.field
   const fromBluesales = !event.actor && event.source === 'bluesales'
   const actorName = event.actor?.name ?? (fromBluesales ? 'BlueSales' : 'Система')
@@ -529,13 +531,19 @@ function SystemEventRow({ event }: { event: OrderEvent }) {
           justifyContent="center"
           sx={{ flexWrap: 'wrap' }}
         >
-          <HistoryIcon sx={{ fontSize: 15, color: 'text.secondary' }} />
+          {isPayment
+            ? <CheckCircleIcon sx={{ fontSize: 15, color: 'success.main' }} />
+            : <HistoryIcon sx={{ fontSize: 15, color: 'text.secondary' }} />}
           <Typography variant="caption" sx={{ color: 'text.secondary', textAlign: 'center' }}>
-            <b>{actorName}</b> {fromBluesales ? 'изменил' : 'изменил(а)'} {label}:{' '}
-            <Box component="span" sx={{ textDecoration: 'line-through', opacity: 0.7 }}>
-              {from}
-            </Box>{' '}
-            → <b>{to}</b>
+            {isPayment ? <><b>{to}</b> · ЮKassa</> : (
+              <>
+                <b>{actorName}</b> {fromBluesales ? 'изменил' : 'изменил(а)'} {label}:{' '}
+                <Box component="span" sx={{ textDecoration: 'line-through', opacity: 0.7 }}>
+                  {from}
+                </Box>{' '}
+                → <b>{to}</b>
+              </>
+            )}
           </Typography>
           <Typography variant="caption" color="text.secondary" sx={{ opacity: 0.6 }}>
             {formatDateTime(event.createdAt)}
@@ -2374,6 +2382,9 @@ export default function OrderThreadPage() {
                     <EditIcon fontSize="small" />
                   </IconButton>
                 </Tooltip>
+                {order.bluesalesInfo && (user?.role === 'ADMIN' || user?.role === 'MANAGER') && (
+                  <OrderPaymentButton key={order.id} orderId={order.id} />
+                )}
                 {order.source === 'BLUESALES' && (
                   <Tooltip
                     title={
