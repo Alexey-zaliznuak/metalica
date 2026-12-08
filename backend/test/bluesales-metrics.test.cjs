@@ -101,7 +101,7 @@ test('forecast estimates 3-hour threshold, handles low usage and insufficient da
 
 test('forecast accounts for both night slowdown rates and ends at 05:00', () => {
   assert.equal(weightedSyncTime(at('01:00:00').getTime(), at('06:00:00').getTime()), 5 * HOUR_MS / 1.5);
-  assert.equal(weightedSyncTime(at('06:00:00').getTime(), at('09:00:00').getTime()), HOUR_MS);
+  assert.equal(weightedSyncTime(at('06:00:00').getTime(), at('09:00:00').getTime()), 2 * HOUR_MS);
   assert.equal(weightedSyncTime(at('21:00:00').getTime(), new Date('2026-09-16T00:00:00+03:00').getTime()), 3 * HOUR_MS);
   assert.equal(weightedSyncTime(at('00:00:00').getTime(), at('01:00:00').getTime()), HOUR_MS / 3);
   const forecast = usageForecast({ now: at('21:00:00'), periodStart: at('05:00:00'), totalMs: 170 * 60_000, recentMs: 10 * 60_000, recentCount: 60, observedFrom: at('06:00:00') });

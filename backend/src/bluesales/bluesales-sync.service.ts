@@ -149,8 +149,8 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
       `BlueSales sync активен: cron заказов "${FAST_SYNC_CRON}" + cron лидов "${LEAD_SYNC_CRON}"` +
         ` + refresh-loop заказов + loop лидов` +
         ` + backfill "${BACKFILL_CRON}" за ${this.backfillDays} дн.` +
-        ` + ночные паузы x3 (00:00–01:00 и 06:00–09:00 ${BLUESALES_SYNC_TIME_ZONE})` +
-        ` + паузы x1.5 с 01:00 до 06:00 ${BLUESALES_SYNC_TIME_ZONE}` +
+        ` + ночные паузы x3 (00:00–01:00 ${BLUESALES_SYNC_TIME_ZONE})` +
+        ` + паузы x1.5 с 01:00 до 09:00 ${BLUESALES_SYNC_TIME_ZONE}` +
         (this.fullSyncOnStartup ? ` + полный синк при старте за ${this.fullSyncDays} дн.` : ''),
     );
     this.loopActive = true;

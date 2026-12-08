@@ -143,7 +143,7 @@ function ApiUsageMetrics({ visible }: { visible: boolean }) {
           <Stack direction="row" spacing={2}><Typography variant="caption" sx={{ color: '#1591dc' }}>● Факт</Typography><Typography variant="caption" sx={{ color: '#8a77d8' }}>┄ Прогноз</Typography></Stack>
         </Stack>
         <UsageChart data={data} />
-        <Alert severity="info" icon={false} sx={{ mt: 1 }}>Прогноз учитывает темп за последний час. Фоновые синки замедляются в 1,5 раза с 01:00 до 06:00 и втрое с 00:00 до 01:00 и с 06:00 до 09:00 МСК.</Alert>
+        <Alert severity="info" icon={false} sx={{ mt: 1 }}>Прогноз учитывает темп за последний час. Фоновые синки замедляются втрое с 00:00 до 01:00 и в 1,5 раза с 01:00 до 09:00 МСК.</Alert>
       </Card>
       <Card sx={{ p: { xs: 2, md: 3 } }}>
         <Typography variant="h6">На что уходит время</Typography>

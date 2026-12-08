@@ -58,15 +58,14 @@ export function syncDateKey(
 }
 
 export function bluesalesPauseMultiplier(hour: number): BluesalesPauseMultiplier {
-  if (hour >= 1 && hour < 6) return 1.5;
-  return hour < 9 ? 3 : 1;
+  if (hour < 1) return 3;
+  return hour < 9 ? 1.5 : 1;
 }
 
 /**
  * Расписание фонового синка BlueSales:
  *  - 00:00–01:00 — заказы и лиды, паузы x3;
- *  - 01:00–06:00 — заказы и лиды, паузы x1.5;
- *  - 06:00–09:00 — заказы и лиды, паузы x3;
+ *  - 01:00–09:00 — заказы и лиды, паузы x1.5;
  *  - 09:00–00:00 — полный режим.
  */
 export function getBluesalesSyncSchedule(
