@@ -16,7 +16,6 @@ test('previously issued order links still settle by polling', { skip: !databaseU
     APP_PROTOCOL: 'https',
     TERMINAL_ID: 'test-shop',
     TERMINAL_SECRET: 'test-secret',
-    DEFAULT_CHECKS_MAIL: 'receipts@example.test',
     YOOKASSA_RECEIPT_PREPAYMENT_MODE: '',
     YOOKASSA_RECEIPT_BALANCE_MODE: '',
   });
@@ -115,7 +114,7 @@ test('previously issued order links still settle by polling', { skip: !databaseU
     const failedCall = providerCalls.at(-1);
     assert.equal(failedCall.body.amount.value, '1234.56');
     assert.deepEqual(failedCall.body.payment_method_data, { type: 'sbp' });
-    assert.equal(failedCall.body.receipt.customer.email, 'receipts@example.test');
+    assert.equal(failedCall.body.receipt.customer.email, 'leads@stick-art.ru');
     assert.deepEqual(failedCall.body.receipt.items, [{
       description: 'Картина на металле', amount: { value: '1234.56', currency: 'RUB' },
       quantity: 1, measure: 'piece', vat_code: 7, payment_subject: 'commodity', payment_mode: 'full_payment',
@@ -145,7 +144,7 @@ test('previously issued order links still settle by polling', { skip: !databaseU
 
 test('lead links and BlueSales outbox survive concurrent opens, polling and uncertain delivery', { skip: !databaseUrl }, async t => {
   Object.assign(process.env, {
-    TERMINAL_ID: 'test-shop', TERMINAL_SECRET: 'test-secret', DEFAULT_CHECKS_MAIL: 'test@example.org',
+    TERMINAL_ID: 'test-shop', TERMINAL_SECRET: 'test-secret',
     YOOKASSA_SBP_TERMINAL_ID: '', YOOKASSA_SBP_TERMINAL_SECRET: '',
   });
   const prisma = new PrismaClient({ datasourceUrl: databaseUrl });
@@ -211,18 +210,25 @@ test('lead links and BlueSales outbox survive concurrent opens, polling and unce
     const start = Date.now();
     const opened = await Promise.all(['735', '735.00', '735,0', '0735'].map(value => service.open('pre', leadId, value)));
     assert.equal(new Set(opened.map(r => r.token)).size, 1);
+    assert.ok(opened.every(result => result.status === 'READY'));
+    assert.equal(requests.length, 0, 'opening a link must leave time to choose a receipt address');
+    await Promise.all(opened.map(result => service.checkout(result.token, 'buyer@example.org')));
     assert.equal(requests.length, 1);
     const pre = requests[0];
     const number = pre.body.metadata.order_id;
     assert.match(number, /^[1-9]\d{7}$/);
-    assert.ok(opened.every(result => result.orderNumber === number));
+    const reopened = await service.open('pre', leadId, '735');
+    assert.equal(reopened.orderNumber, number);
+    assert.equal(reopened.status, 'PENDING');
+    await service.checkout(reopened.token, 'other@example.org');
+    assert.equal(requests.length, 1);
     assert.equal(pre.body.description, 'Предоплата заказа №' + number);
     assert.equal(pre.body.payment_data.description, pre.body.description);
     assert.equal(pre.body.payment_data.metadata.order_id, number);
     assert.equal(pre.body.metadata.bs_customer_id, leadId);
     assert.equal(pre.path, '/v3/invoices');
     assert.equal(pre.body.payment_data.amount.value, '735.00');
-    assert.equal(pre.body.payment_data.receipt.customer.email, 'test@example.org');
+    assert.equal(pre.body.payment_data.receipt.customer.email, 'buyer@example.org');
     assert.equal(pre.body.payment_data.receipt.items[0].vat_code, 7);
     assert.equal(pre.body.payment_data.receipt.items[0].payment_mode, 'partial_prepayment');
     const created = Date.parse(pre.body.expires_at) - 10800000;
@@ -257,15 +263,20 @@ test('lead links and BlueSales outbox survive concurrent opens, polling and unce
     const random = t.mock.method(require('node:crypto'), 'randomInt', () => nextNumber);
     random.mock.mockImplementationOnce(() => Number(number));
     failCreate = true;
-    await assert.rejects(service.open('end', leadId, '725.15'), { status: 502 });
+    const balanceLink = await service.open('end', leadId, '725.15');
+    await assert.rejects(service.checkout(balanceLink.token), { status: 502 });
     assert.equal(random.mock.callCount(), 2);
     random.mock.restore();
     const failed = requests.at(-1);
+    assert.equal(failed.body.receipt.customer.email, 'leads@stick-art.ru');
     assert.equal(failed.body.metadata.order_id, String(nextNumber));
     await tick(failed.key);
     assert.deepEqual(requests.at(-1), failed);
     const balance = await service.open('end', leadId, '725.15');
-    assert.equal(balance.confirmationUrl, 'https://yookassa.ru/sbp');
+    assert.equal((await service.checkout(balance.token)).confirmationUrl, 'https://yookassa.ru/sbp');
+    const fullLink = await service.open('full', leadId, '725.15');
+    await service.checkout(fullLink.token, ' client@example.org ');
+    assert.equal(requests.at(-1).body.receipt.customer.email, 'client@example.org');
     const full = await service.open('full', leadId, '725.15');
     assert.notEqual(full.token, balance.token);
     assert.equal(new Set([number, full.orderNumber, balance.orderNumber]).size, 3);
@@ -292,22 +303,27 @@ test('lead links and BlueSales outbox survive concurrent opens, polling and unce
 
     process.env.YOOKASSA_SBP_TERMINAL_ID = 'sbp-shop';
     process.env.YOOKASSA_SBP_TERMINAL_SECRET = 'sbp-secret';
-    await service.open('full', leadId, '1500');
+    const invoiceLink = await service.open('full', leadId, '1500');
+    await service.checkout(invoiceLink.token, '   ');
     assert.equal(requests.at(-1).path, '/v3/invoices');
     const last = requests.at(-1);
+    assert.equal(last.body.payment_data.receipt.customer.email, 'leads@stick-art.ru');
     const expiring = [...records.values()].find(record => record.metadata.payment_attempt === last.key);
     await prisma.paymentAttempt.update({ where: { id: last.key }, data: { expiresAt: new Date(0) } });
-    const expired = await service.open('full', leadId, '1500');
+    const expired = await service.checkout(invoiceLink.token);
     assert.equal(expired.confirmationUrl, null);
     assert.equal(requests.at(-1).key, last.key, 'never replace a pending payment based on local time');
     expiring.status = 'canceled';
     await tick(last.key);
-    assert.equal((await service.open('full', leadId, '1500')).confirmationUrl, 'https://yookassa.ru/invoice');
+    assert.equal((await service.open('full', leadId, '1500')).status, 'CANCELED');
+    assert.equal((await service.checkout(invoiceLink.token, 'new@example.org')).confirmationUrl, 'https://yookassa.ru/invoice');
+    assert.equal(requests.at(-1).body.payment_data.receipt.customer.email, 'new@example.org');
     assert.notEqual(requests.at(-1).key, last.key);
     assert.equal(requests.at(-1).body.metadata.order_id, last.body.metadata.order_id);
     assert.equal((await lead()).payments, field);
     sbpOnly = false;
-    await assert.rejects(service.open('end', leadId, '320'), { status: 503 });
+    const blocked = await service.open('end', leadId, '320');
+    await assert.rejects(service.checkout(blocked.token), { status: 503 });
   } finally {
     await prisma.paymentAttempt.deleteMany({ where: { link: { bsCustomerId } } });
     await prisma.orderPaymentLink.deleteMany({ where: { bsCustomerId } });

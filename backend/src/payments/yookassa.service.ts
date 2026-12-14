@@ -1,6 +1,5 @@
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { OrderPaymentKind } from '@prisma/client';
-import { isEmail } from 'class-validator';
 
 const API_URL = 'https://api.yookassa.ru/v3';
 const PAYMENT_MODES = [
@@ -59,16 +58,15 @@ export class YooKassaService {
 
   receiptSettings(kind: OrderPaymentKind) {
     if (!this.configured) throw new ServiceUnavailableException('Оплата через ЮKassa ещё не настроена');
-    const defaultEmail = process.env.DEFAULT_CHECKS_MAIL?.trim() ?? '';
     const mode = {
       PREPAYMENT: process.env.YOOKASSA_RECEIPT_PREPAYMENT_MODE?.trim() || 'partial_prepayment',
       BALANCE: process.env.YOOKASSA_RECEIPT_BALANCE_MODE?.trim() || 'full_payment',
       FULL: 'full_payment',
     }[kind];
-    if (!isEmail(defaultEmail) || !PAYMENT_MODES.includes(mode)) {
+    if (!PAYMENT_MODES.includes(mode)) {
       throw new ServiceUnavailableException('Параметры чека ЮKassa ещё не настроены');
     }
-    return { defaultEmail, mode };
+    return { mode };
   }
 
   async create(shopId: string, key: string, body: unknown, invoice: boolean) {

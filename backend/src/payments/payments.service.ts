@@ -14,6 +14,7 @@ const LABELS = { PREPAYMENT: 'Предоплата', BALANCE: 'Остаток о
 const THREE_HOURS = 3 * 60 * 60_000;
 const MAX_AMOUNT_KOPECKS = 70_000_000;
 const RECEIPT_ITEM_NAME = 'Картина на металле';
+const DEFAULT_RECEIPT_EMAIL = 'leads@stick-art.ru';
 const VAT_5_PERCENT = 7; // YooKassa vat_code for a 5% rate.
 const rubles = new Intl.NumberFormat('ru-RU', {
   style: 'currency', currency: 'RUB', minimumFractionDigits: 0, maximumFractionDigits: 2,
@@ -103,8 +104,8 @@ export class PaymentsService {
         where, create: reference, update: { amountKopecks: reference.amountKopecks },
       });
     }
-    const checkout = await this.startPayment(link.token);
-    return { ...checkout, token: link.token };
+    // Collect the receipt address before creating the immutable YooKassa request.
+    return { ...await this.details(link.token), token: link.token };
   }
 
   async details(token: string) {
@@ -117,8 +118,15 @@ export class PaymentsService {
   }
 
   async checkout(token: string, email?: string) {
-    const { status, confirmationUrl } = await this.startPayment(token, email);
-    return { status, confirmationUrl };
+    const attempt = await this.reserveOrder(token, email);
+    if (attempt.status === 'CREATING') await this.createProviderPayment(attempt);
+
+    const current = await this.prisma.paymentAttempt.findUniqueOrThrow({ where: { id: attempt.id } });
+    return {
+      status: current.status,
+      confirmationUrl: current.status === 'PENDING' && (!current.expiresAt || current.expiresAt > new Date())
+        ? current.confirmationUrl : null,
+    };
   }
 
   private async prepareAttempt(token: string, email?: string) {
@@ -129,7 +137,7 @@ export class PaymentsService {
       if (!link) throw new NotFoundException('Ссылка на оплату недействительна');
       const latest = await tx.paymentAttempt.findFirst({ where: { linkId: link.id }, orderBy: LATEST_ATTEMPT });
       if (latest && latest.status !== 'CANCELED' && latest.status !== 'REJECTED') {
-        return { link, attempt: latest };
+        return latest;
       }
 
       const settings = this.yooKassa.receiptSettings(link.kind);
@@ -155,7 +163,7 @@ export class PaymentsService {
       const payment = {
         amount, capture: true, description, metadata,
         receipt: {
-          customer: { email: email ?? settings.defaultEmail },
+          customer: { email: email?.trim() || DEFAULT_RECEIPT_EMAIL },
           items: [{
             description: RECEIPT_ITEM_NAME, amount, quantity: 1, measure: 'piece',
             vat_code: VAT_5_PERCENT, payment_subject: 'commodity', payment_mode: settings.mode,
@@ -171,13 +179,12 @@ export class PaymentsService {
         confirmation: { type: 'redirect', return_url: paymentReturnUrl(link.token) },
         ...(sbp ? { payment_method_data: { type: 'sbp' } } : {}),
       };
-      const attempt = await tx.paymentAttempt.create({
+      return tx.paymentAttempt.create({
         data: {
           id, linkId: link.id, attemptNumber: (latest?.attemptNumber ?? 0) + 1,
           amountKopecks: link.amountKopecks, shopId, requestBody, expiresAt, nextCheckAt: new Date(),
         },
       });
-      return { link, attempt };
     });
   }
 
@@ -192,18 +199,6 @@ export class PaymentsService {
             !error.meta.target.includes('yooKassaOrderNumber')) throw error;
       }
     }
-  }
-
-  private async startPayment(token: string, email?: string) {
-    const { link, attempt } = await this.reserveOrder(token, email);
-    if (attempt.status === 'CREATING') await this.createProviderPayment(attempt);
-
-    const current = await this.prisma.paymentAttempt.findUniqueOrThrow({ where: { id: attempt.id } });
-    return {
-      ...publicDetails(link, current.status),
-      confirmationUrl: current.status === 'PENDING' && (!current.expiresAt || current.expiresAt > new Date())
-        ? current.confirmationUrl : null,
-    };
   }
 
   private async createProviderPayment(attempt: PaymentAttempt) {
