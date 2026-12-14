@@ -5,6 +5,7 @@ import { performance } from 'perf_hooks';
 import { AsyncLocalStorage } from 'async_hooks';
 import { BluesalesMetricsService } from './bluesales-metrics.service';
 import { BluesalesInboundSyncService } from './bluesales-inbound-sync';
+import { DAY_MS } from './bluesales-usage';
 
 /**
  * Низкоуровневый клиент BlueSales — TS-порт питоновского RequestApi.
@@ -58,6 +59,8 @@ export interface BsRequestOptions {
   priority?: BsRequestPriority;
   respectSyncSchedule?: boolean;
   label?: string;
+  // Only for optional work spending the balance of a specific API day.
+  budgetPeriodStart?: Date;
 }
 
 interface BsQueueItem {
@@ -384,6 +387,7 @@ export class BluesalesApiService {
     deadline = 0,
     respectSyncSchedule = true,
     label = method,
+    budgetPeriodStart?: Date,
   ): Promise<T> {
     if (!this.isConfigured) {
       throw new BluesalesAuthError('BlueSales credentials are not configured');
@@ -402,6 +406,17 @@ export class BluesalesApiService {
 
     await this.waitForRequestGap();
 
+    // Check inside the serial queue, including retries. Other jobs can spend
+    // the balance or the day can roll over while this request is waiting.
+    let timeoutMs = this.requestTimeoutMs;
+    if (budgetPeriodStart) {
+      const remaining = await this.metrics.remainingMs(budgetPeriodStart);
+      if (Date.now() >= budgetPeriodStart.getTime() + DAY_MS || remaining <= 0) {
+        throw new BluesalesSyncPausedError('Период или лимит API BlueSales исчерпан');
+      }
+      timeoutMs = Math.min(timeoutMs, remaining);
+    }
+
     // Учитываем отключение входящего импорта после ожидания очереди и на повторах.
     if (
       respectSyncSchedule &&
@@ -415,7 +430,7 @@ export class BluesalesApiService {
     const requestDescription = this.describeRequest(method, data, label, requestBody);
     // Таймаут на HTTP-запрос: без него зависший fetch держал бы очередь вечно.
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.requestTimeoutMs);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     let text: string;
     let responseStatus = 0;
     let responseType = '';
@@ -457,7 +472,7 @@ export class BluesalesApiService {
             `request=${requestDescription}; elapsedMs=${Date.now() - startedAt}`,
         );
         throw new BluesalesTimeoutError(
-          `BlueSales API timeout после ${this.requestTimeoutMs} мс (метод ${method})`,
+          `BlueSales API timeout после ${timeoutMs} мс (метод ${method})`,
         );
       }
       this.logger.error(
@@ -529,7 +544,7 @@ export class BluesalesApiService {
                 `(попытка ${attempt}/${this.maxSessionRetries})`,
             );
             await this.sleep(waitMs);
-            return this.sendRaw<T>(method, data, attempt + 1, deadline, respectSyncSchedule, label);
+            return this.sendRaw<T>(method, data, attempt + 1, deadline, respectSyncSchedule, label, budgetPeriodStart);
           }
           this.logger.error(
             `BlueSales: другая сессия онлайн — исчерпан лимит ожидания ` +
@@ -551,7 +566,7 @@ export class BluesalesApiService {
               `(попытка ${attempt}/${this.maxBusyRetries})`,
           );
           await this.sleep(waitMs);
-          return this.sendRaw<T>(method, data, attempt + 1, deadline, respectSyncSchedule, label);
+          return this.sendRaw<T>(method, data, attempt + 1, deadline, respectSyncSchedule, label, budgetPeriodStart);
         }
         this.logger.error(
           `BlueSales: параллельный запрос — исчерпан лимит ожидания ` +
@@ -573,6 +588,7 @@ export class BluesalesApiService {
       await this.metrics.recordSuccess({ label, method, startedAt: new Date(startedAt), completedAt, durationMs });
     } catch (error) {
       this.logger.error(`Не удалось сохранить время BlueSales (${label}): ${(error as Error).message}`);
+      if (budgetPeriodStart) throw new BluesalesSyncPausedError('Недоступен учёт расхода BlueSales');
     }
     return parsed as T;
   }
@@ -593,11 +609,12 @@ export class BluesalesApiService {
     const obeySchedule = (typeof options === 'string' ? respectSyncSchedule : options.respectSyncSchedule) ?? priority === 'background';
     // Захватываем контекст ДО очереди: её обработчик может принадлежать другой задаче.
     const explicitLabel = typeof options === 'string' ? undefined : options.label;
+    const budgetPeriodStart = typeof options === 'string' ? undefined : options.budgetPeriodStart;
     const label = (explicitLabel ?? this.requestLabels.getStore() ?? method).trim().slice(0, 120) || method;
     const dispatch = () =>
       this.schedule(async () => {
         await this.waitIfPaused();
-        return this.sendRaw<T>(method, data, 1, 0, obeySchedule, label);
+        return this.sendRaw<T>(method, data, 1, 0, obeySchedule, label, budgetPeriodStart);
       }, priority);
 
     // Интерактивные запросы не теряем: при транзиентной ошибке возвращаем их
@@ -695,8 +712,8 @@ export class BluesalesApiService {
   /** Получить конкретные заказы по списку BS-идентификаторов (до 500 штук). */
   async getOrdersByIds(
     ids: number[],
-    priority: BsRequestPriority = 'background',
-    respectSyncSchedule = priority === 'background',
+    options: BsRequestPriority | BsRequestOptions = 'background',
+    respectSyncSchedule?: boolean,
   ): Promise<BsOrder[]> {
     if (ids.length === 0) return [];
     const result = await this.send<GetOrdersResponse>(
@@ -711,7 +728,7 @@ export class BluesalesApiService {
         pageSize: ids.length,
         startRowNumber: 0,
       },
-      priority,
+      options,
       respectSyncSchedule,
     );
     return result.orders ?? [];

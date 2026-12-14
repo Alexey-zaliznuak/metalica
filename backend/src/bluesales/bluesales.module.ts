@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { AssignmentModule } from '../assignment/assignment.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { BluesalesApiService } from './bluesales-api.service';
+import { BluesalesArchiveService } from './bluesales-archive.service';
 import { BluesalesController } from './bluesales.controller';
 import { BluesalesDiagController } from './bluesales-diag.controller';
 import { BluesalesSyncService } from './bluesales-sync.service';
@@ -12,7 +13,7 @@ import { BluesalesInboundSyncService } from './bluesales-inbound-sync';
 @Module({
   imports: [AssignmentModule, NotificationsModule],
   controllers: [BluesalesController, BluesalesDiagController, DevMetricsController],
-  providers: [BluesalesApiService, BluesalesSyncService, BluesalesMetricsService, BluesalesInboundSyncService],
+  providers: [BluesalesApiService, BluesalesSyncService, BluesalesArchiveService, BluesalesMetricsService, BluesalesInboundSyncService],
   exports: [BluesalesApiService, BluesalesSyncService, BluesalesInboundSyncService],
 })
 export class BluesalesModule {}

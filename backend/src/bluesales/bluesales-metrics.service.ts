@@ -23,6 +23,14 @@ export class BluesalesMetricsService {
     } });
   }
 
+  async remainingMs(start: Date): Promise<number> {
+    const usage = await this.prisma.bluesalesRequestMetric.aggregate({
+      where: { startedAt: { gte: start, lt: new Date(start.getTime() + DAY_MS) } },
+      _sum: { durationMs: true },
+    });
+    return Math.max(0, USAGE_TARGET_MS - (usage._sum.durationMs ?? 0));
+  }
+
   async overview(date?: string, now = new Date()) {
     const currentStart = usagePeriodStart(now);
     let start = currentStart;

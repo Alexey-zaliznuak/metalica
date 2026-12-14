@@ -1103,7 +1103,7 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
     leadId: number | null,
     existing?: { orderId: number } | null,
     statusObservedAt: Date = new Date(),
-    artistUpdates?: Map<number, BsOrder>,
+    artistUpdates?: Map<number, BsOrder> | null,
   ): Promise<void> {
     if (!this.inboundSyncEnabled) return;
     const orderNumber = this.resolveOrderNumber(bsOrder);
@@ -1551,8 +1551,10 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
   private async syncOrderArtistToBluesales(
     orderId: number,
     bsOrder: BsOrder,
-    artistUpdates?: Map<number, BsOrder>,
+    artistUpdates?: Map<number, BsOrder> | null,
   ): Promise<void> {
+    // Archive refresh is inbound only. Never write old assignments back to BS.
+    if (artistUpdates === null) return;
     if (artistUpdates) {
       artistUpdates.set(orderId, bsOrder);
       return;

@@ -14,6 +14,13 @@ model BluesalesSyncSettings {
   updatedAt      DateTime @default(now()) @updatedAt
 }
 
+// Последняя обработанная пара (дата создания, локальный ID) ночного обхода.
+model BluesalesArchiveCursor {
+  id        Int      @id @default(1)
+  orderDate DateTime
+  orderId   Int
+}
+
 // Только успешные HTTP/API-ответы. Время очереди и повторных ожиданий не входит.
 model BluesalesRequestMetric {
   id          BigInt   @id @default(autoincrement())
