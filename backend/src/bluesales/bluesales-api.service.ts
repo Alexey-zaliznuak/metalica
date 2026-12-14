@@ -98,6 +98,14 @@ export interface BsCustomField {
   valueAsText?: string;
 }
 
+// BlueSales customer field «Оплаты». Empty fields can be omitted from customers.get.
+export const BS_PAYMENTS_FIELD_ID = 18329;
+
+export function customerPayments(customer: BsCustomer) {
+  const field = customer.customFields?.find(f => f.fieldId === BS_PAYMENTS_FIELD_ID);
+  return field?.value ?? field?.valueAsText;
+}
+
 export interface BsTag {
   id?: number;
   name?: string;
@@ -111,6 +119,7 @@ export interface BsTag {
 
 export interface BsCustomer {
   id?: number;
+  customFields?: BsCustomField[] | null;
   fullName?: string;
   vk?: BsVkInfo | null;
   crmStatus?: BsCrmStatus | null;

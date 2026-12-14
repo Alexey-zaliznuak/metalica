@@ -446,6 +446,7 @@ export class OrdersService {
           select: {
             id: true,
             bsCustomerId: true,
+            payments: true,
             name: true,
             fullName: true,
             vkDialogUrl: true,

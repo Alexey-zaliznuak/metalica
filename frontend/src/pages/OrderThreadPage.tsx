@@ -63,7 +63,6 @@ import {
   logApiError,
 } from '../api/errors'
 import AttachmentSizeBadge from '../components/AttachmentSizeBadge'
-import OrderPaymentButton from '../components/OrderPaymentButton'
 import ProductionDownloadButton from '../components/ProductionDownloadButton'
 import DngAttachmentPreview, {
   isDngAttachment,
@@ -998,15 +997,18 @@ function OrderInfoPanel({
                       fontWeight: 700,
                     }}
                   >
-                    {lead.vkUserId ?? String(lead.bsCustomerId)}
+                    {lead.bsCustomerId}
                     <OpenInNewIcon sx={{ fontSize: 15 }} />
                   </Link>
                 ) : (
-                  lead.vkUserId ?? dash
+                  dash
                 )
               }
             />
             <InfoRow label="CRM-статус" value={lead.crmStatus ?? dash} />
+            {lead.payments && (
+              <InfoRow label="Оплаты" value={<Box component="span" sx={{ whiteSpace: 'pre-wrap' }}>{lead.payments}</Box>} />
+            )}
           </Stack>
         ) : (
           <Typography variant="body2" color="text.secondary">
@@ -2382,9 +2384,6 @@ export default function OrderThreadPage() {
                     <EditIcon fontSize="small" />
                   </IconButton>
                 </Tooltip>
-                {order.bluesalesInfo && (user?.role === 'ADMIN' || user?.role === 'MANAGER') && (
-                  <OrderPaymentButton key={order.id} orderId={order.id} />
-                )}
                 {order.source === 'BLUESALES' && (
                   <Tooltip
                     title={

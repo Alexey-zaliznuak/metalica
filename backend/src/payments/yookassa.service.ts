@@ -11,9 +11,19 @@ const PAYMENT_MODES = [
 export interface YooKassaPayment {
   id: string;
   status: string;
+  captured_at?: string;
+  invoice_details?: { id?: string };
   amount: { value: string; currency: string };
   metadata?: { payment_attempt?: string };
   confirmation?: { confirmation_url?: string };
+}
+
+export interface YooKassaInvoice {
+  id: string;
+  status: string;
+  metadata?: { payment_attempt?: string };
+  delivery_method?: { url?: string };
+  payment_details?: { id?: string };
 }
 
 export class YooKassaError extends Error {
@@ -32,35 +42,57 @@ export class YooKassaService {
     return Boolean(this.shopId && process.env.TERMINAL_SECRET?.trim());
   }
 
+  get sbpShopId(): string {
+    return process.env.YOOKASSA_SBP_TERMINAL_ID?.trim() ?? '';
+  }
+
+  get shopIds() {
+    return [this.shopId, this.sbpShopId].filter(Boolean);
+  }
+
+  async checkSbpShop(shopId: string) {
+    const shop = await this.request(shopId, '/me', { method: 'GET' });
+    if (shop?.payment_methods?.length !== 1 || shop.payment_methods[0] !== 'sbp') {
+      throw new ServiceUnavailableException('Для этого магазина должна быть доступна только СБП');
+    }
+  }
+
   receiptSettings(kind: OrderPaymentKind) {
     if (!this.configured) throw new ServiceUnavailableException('Оплата через ЮKassa ещё не настроена');
     const defaultEmail = process.env.DEFAULT_CHECKS_MAIL?.trim() ?? '';
-    const mode = kind === 'PREPAYMENT'
-      ? process.env.YOOKASSA_RECEIPT_PREPAYMENT_MODE?.trim() || 'partial_prepayment'
-      : process.env.YOOKASSA_RECEIPT_BALANCE_MODE?.trim() || 'full_payment';
+    const mode = {
+      PREPAYMENT: process.env.YOOKASSA_RECEIPT_PREPAYMENT_MODE?.trim() || 'partial_prepayment',
+      BALANCE: process.env.YOOKASSA_RECEIPT_BALANCE_MODE?.trim() || 'full_payment',
+      FULL: 'full_payment',
+    }[kind];
     if (!isEmail(defaultEmail) || !PAYMENT_MODES.includes(mode)) {
       throw new ServiceUnavailableException('Параметры чека ЮKassa ещё не настроены');
     }
     return { defaultEmail, mode };
   }
 
-  create(idempotenceKey: string, body: unknown) {
-    return this.request('/payments', {
+  async create(shopId: string, key: string, body: unknown, invoice: boolean) {
+    return this.request(shopId, invoice ? '/invoices' : '/payments', {
       method: 'POST',
-      headers: { 'Idempotence-Key': idempotenceKey, 'Content-Type': 'application/json' },
+      headers: { 'Idempotence-Key': key, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
   }
 
-  get(paymentId: string) {
-    return this.request(`/payments/${encodeURIComponent(paymentId)}`, { method: 'GET' });
+  get(shopId: string, paymentId: string): Promise<YooKassaPayment> {
+    return this.request(shopId, `/payments/${encodeURIComponent(paymentId)}`, { method: 'GET' });
   }
 
-  private async request(path: string, init: RequestInit): Promise<YooKassaPayment> {
-    const secret = process.env.TERMINAL_SECRET?.trim();
-    if (!this.shopId || !secret) throw new YooKassaError();
+  getInvoice(shopId: string, invoiceId: string): Promise<YooKassaInvoice> {
+    return this.request(shopId, `/invoices/${encodeURIComponent(invoiceId)}`, { method: 'GET' });
+  }
+
+  private async request(shopId: string, path: string, init: RequestInit) {
+    const secret = shopId === this.shopId ? process.env.TERMINAL_SECRET?.trim()
+      : shopId === this.sbpShopId ? process.env.YOOKASSA_SBP_TERMINAL_SECRET?.trim() : undefined;
+    if (!shopId || !secret) throw new YooKassaError();
     const headers = new Headers(init.headers);
-    headers.set('Authorization', `Basic ${Buffer.from(`${this.shopId}:${secret}`).toString('base64')}`);
+    headers.set('Authorization', `Basic ${Buffer.from(`${shopId}:${secret}`).toString('base64')}`);
     const response = await fetch(`${API_URL}${path}`, {
       ...init,
       headers,
@@ -73,10 +105,7 @@ export class YooKassaService {
         body?.code === 'invalid_request' && body?.parameter !== 'Idempotence-Key';
       throw new YooKassaError(response.status, rejected);
     }
-    if (!body || typeof body.id !== 'string' || !body.id ||
-        typeof body.status !== 'string' || typeof body.amount?.value !== 'string') {
-      throw new YooKassaError();
-    }
-    return body as YooKassaPayment;
+    if (!body || typeof body !== 'object') throw new YooKassaError();
+    return body;
   }
 }

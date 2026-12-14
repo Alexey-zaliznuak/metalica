@@ -6,7 +6,7 @@ import { AssignmentService } from '../assignment/assignment.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { trackRevisionStatusTransition } from '../orders/revision-status.service';
-import { BluesalesApiService, BluesalesSyncPausedError, BsCustomer, BsOrder } from './bluesales-api.service';
+import { BluesalesApiService, BluesalesSyncPausedError, BsCustomer, BsOrder, customerPayments } from './bluesales-api.service';
 import { BluesalesInboundSyncService } from './bluesales-inbound-sync';
 import {
   computeSketchTimestampUpdate,
@@ -917,6 +917,7 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
     const source = sourcePair?.bsSourceId ?? null;
     const salesChannel = salesChannelPair?.bsSalesChannelId ?? null;
     const marks = this.extractCustomerMarks(customer);
+    const payments = customerPayments(customer);
     const tagReferences = this.extractCustomerTagReferences(customer);
 
     // При одиночном upsert сначала создаём записи справочника: relation connect
@@ -938,6 +939,7 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
       where: { bsCustomerId: customer.id },
       create: {
         bsCustomerId: customer.id,
+        payments: typeof payments === 'string' ? payments : undefined,
         name,
         fullName,
         email,
@@ -974,6 +976,14 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
         lastSyncedAt: new Date(),
       },
     });
+
+    // Seed existing leads too. A stale incoming snapshot must never hide a local payment.
+    if (typeof payments === 'string' && payments) {
+      await this.prisma.lead.updateMany({
+        where: { id: lead.id, payments: '', paymentsSyncAt: null },
+        data: { payments },
+      });
+    }
 
     // Менеджер ведения на заказе = менеджер карточки клиента. Loop лидов
     // обновляет клиента и по заказам вне refresh-окна, поэтому копируем сюда,

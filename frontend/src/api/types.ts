@@ -106,6 +106,7 @@ export interface BluesalesTag {
 export interface OrderLead {
   id: number
   bsCustomerId: number | null
+  payments: string
   name: string | null
   fullName: string | null
   vkDialogUrl: string | null

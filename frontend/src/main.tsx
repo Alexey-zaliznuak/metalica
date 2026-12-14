@@ -38,6 +38,7 @@ function App() {
           <Routes>
             <Route path="/login" element={<LoginPage />} />
             <Route path="/payments" element={<PaymentPage />} />
+            <Route path="/payments/:kind/:leadId/:amount" element={<PaymentPage />} />
             <Route
               path="/orders"
               element={

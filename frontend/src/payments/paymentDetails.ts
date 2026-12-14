@@ -1,9 +1,9 @@
-export type PaymentKind = 'PREPAYMENT' | 'BALANCE'
+export type PaymentKind = 'PREPAYMENT' | 'BALANCE' | 'FULL'
 export type PaymentStatus = 'READY' | 'CREATING' | 'PENDING' | 'WAITING_FOR_CAPTURE' |
   'SUCCEEDED' | 'CANCELED' | 'REJECTED' | 'REVIEW_REQUIRED'
 
 export interface PaymentDetails {
-  orderNumber: string
+  orderNumber: string | null
   kind: PaymentKind
   amountKopecks: number
   status: PaymentStatus
@@ -12,6 +12,7 @@ export interface PaymentDetails {
 export const PAYMENT_LABELS: Record<PaymentKind, string> = {
   PREPAYMENT: 'Предоплата',
   BALANCE: 'Остаток оплаты',
+  FULL: 'Полная оплата',
 }
 
 export const PAYMENT_STATUS_LABELS: Record<PaymentStatus, string> = {

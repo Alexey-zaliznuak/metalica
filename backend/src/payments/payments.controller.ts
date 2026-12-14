@@ -1,20 +1,17 @@
-import { Body, Controller, Get, Header, HttpCode, Param, ParseIntPipe, Post, UseGuards } from '@nestjs/common';
-import { OrderPaymentKind, Role } from '@prisma/client';
+import { Body, Controller, Header, HttpCode, Post } from '@nestjs/common';
 import { Transform } from 'class-transformer';
-import { IsEmail, IsEnum, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
-import { Roles } from '../auth/roles.decorator';
-import { RolesGuard } from '../auth/roles.guard';
+import { IsEmail, IsOptional, IsUUID, MaxLength, Matches } from 'class-validator';
 import { PaymentsService } from './payments.service';
 
-class CreatePaymentLinkDto {
-  @IsEnum(OrderPaymentKind)
-  kind: OrderPaymentKind;
+class OpenPaymentDto {
+  @Matches(/^(pre|end|full)$/, { message: 'Неизвестный тип оплаты' })
+  kind: 'pre' | 'end' | 'full';
 
-  @IsOptional()
-  @IsString()
-  @MaxLength(9)
-  amount?: string;
+  @Matches(/^[1-9]\d{0,9}$/, { message: 'Некорректный ID клиента' })
+  leadId: string;
+
+  @Matches(/^\d{1,6}([.,]\d{1,2})?$/, { message: 'Некорректная сумма оплаты' })
+  amount: string;
 }
 
 class PaymentTokenDto {
@@ -30,30 +27,17 @@ class CheckoutDto extends PaymentTokenDto {
   email?: string;
 }
 
-@UseGuards(JwtAuthGuard, RolesGuard)
-@Roles(Role.ADMIN, Role.MANAGER)
-@Controller('orders/:orderId/payment-links')
-export class OrderPaymentLinksController {
-  constructor(private readonly payments: PaymentsService) {}
-
-  @Get()
-  @Header('Cache-Control', 'no-store')
-  list(@Param('orderId', ParseIntPipe) orderId: number) {
-    return this.payments.listLinks(orderId);
-  }
-
-  @Post()
-  @Header('Cache-Control', 'no-store')
-  create(@Param('orderId', ParseIntPipe) orderId: number, @Body() dto: CreatePaymentLinkDto) {
-    return this.payments.createLink(orderId, dto.kind, dto.amount?.trim());
-  }
-}
-
 @Controller('payments')
 export class PublicPaymentsController {
   constructor(private readonly payments: PaymentsService) {}
 
-  // The token is in the request body so it stays out of proxy and API access logs.
+  @Post('open')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  open(@Body() dto: OpenPaymentDto) {
+    return this.payments.open(dto.kind, dto.leadId, dto.amount);
+  }
+
   @Post('details')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')

@@ -70,6 +70,7 @@ enum OrderSource {
 enum OrderPaymentKind {
   PREPAYMENT
   BALANCE
+  FULL
 }
 
 enum PaymentAttemptStatus {
@@ -85,14 +86,19 @@ enum PaymentAttemptStatus {
 model OrderPaymentLink {
   id            Int              @id @default(autoincrement())
   token         String           @unique @default(uuid()) @db.Uuid
-  bsOrderId     Int
-  bsOrderNumber String
+  yooKassaOrderNumber Int?       @unique
+  // Previously issued order links keep their original reference and token.
+  bsOrderId     Int?
+  bsOrderNumber String?
+  bsCustomerId  Int?
+  lead          Lead?            @relation(fields: [bsCustomerId], references: [bsCustomerId], onDelete: Restrict)
   kind          OrderPaymentKind
   amountKopecks Int
   createdAt     DateTime         @default(now())
   attempts      PaymentAttempt[]
 
   @@unique([bsOrderId, kind])
+  @@unique([bsCustomerId, kind, amountKopecks])
 }
 
 model PaymentAttempt {
@@ -106,6 +112,9 @@ model PaymentAttempt {
   // Keep the original payload for retries with the same idempotence key.
   requestBody     Json?
   yooKassaId      String?              @unique
+  invoiceId       String?              @unique
+  expiresAt       DateTime?
+  paidAt          DateTime?
   confirmationUrl String?
   nextCheckAt     DateTime?
   createdAt       DateTime             @default(now())
@@ -365,6 +374,9 @@ model Lead {
   id             Int       @id @default(autoincrement())
   // id клиента в BlueSales — ключ идемпотентности синка
   bsCustomerId   Int?      @unique
+  paymentLinks   OrderPaymentLink[]
+  payments       String    @default("")
+  paymentsSyncAt DateTime?
   name           String?
   fullName       String?
   // Нормализованный email для локального поиска клиентов (Metavista).
@@ -398,6 +410,7 @@ model Lead {
   updatedAt      DateTime  @updatedAt
 
   @@index([crmStatus])
+  @@index([paymentsSyncAt])
   @@index([email])
   @@index([lastContactAt])
   @@index([managerId])

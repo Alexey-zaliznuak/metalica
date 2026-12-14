@@ -3,13 +3,14 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { PrismaClient } = require('@prisma/client');
+const { LeadPaymentsService } = require('../dist/payments/lead-payments.service');
 const { PaymentsService } = require('../dist/payments/payments.service');
 const { YooKassaService } = require('../dist/payments/yookassa.service');
 const { OrderEventsService } = require('../dist/orders/order-events.service');
 
 const databaseUrl = process.env.PAYMENTS_TEST_DATABASE_URL;
 
-test('payment links keep amounts fixed, recover failed requests and settle by polling', { skip: !databaseUrl }, async t => {
+test('previously issued order links still settle by polling', { skip: !databaseUrl }, async t => {
   Object.assign(process.env, {
     APP_DOMAIN: 'payments.example.test',
     APP_PROTOCOL: 'https',
@@ -54,23 +55,17 @@ test('payment links keep amounts fixed, recover failed requests and settle by po
       bluesalesInfo: { create: { bsOrderId, bsNumber: 'BS-42' } },
     },
   });
-  const tokenOf = link => new URL(link.url).hash.slice(1);
+  const existingLink = (kind, amountKopecks) => prisma.orderPaymentLink.create({
+    data: { bsOrderId, bsOrderNumber: 'BS-42', kind, amountKopecks },
+  });
   const tick = async (attemptId, status) => {
     providerPayments.get(attemptId).status = status;
     await prisma.paymentAttempt.update({ where: { id: attemptId }, data: { nextCheckAt: new Date(0) } });
     await Promise.all([service.pollPayments(), secondWorker.pollPayments()]);
   };
   try {
-    const [deposit, sameDeposit] = await Promise.all([
-      service.createLink(order.id, 'PREPAYMENT', '9000'),
-      service.createLink(order.id, 'PREPAYMENT'),
-    ]);
-    assert.equal(deposit.url, sameDeposit.url);
-    assert.equal(new URL(deposit.url).pathname, '/payments');
-    assert.equal(deposit.amountKopecks, 50_000);
-    assert.equal(deposit.orderNumber, 'BS-42');
-    assert.equal(providerCalls.length, 0, 'copying a link must not create a provider payment');
-    assert.deepEqual(await service.details(tokenOf(deposit)), {
+    const deposit = await existingLink('PREPAYMENT', 50000);
+    assert.deepEqual(await service.details(deposit.token), {
       kind: 'PREPAYMENT', amountKopecks: 50_000, orderNumber: 'BS-42', status: 'READY',
     });
 
@@ -79,10 +74,10 @@ test('payment links keep amounts fixed, recover failed requests and settle by po
     const requested = new Promise(resolve => { started = resolve; });
     const waiting = new Promise(resolve => { release = resolve; });
     onCreate = async () => { started(); await waiting; };
-    const firstCheckout = service.checkout(tokenOf(deposit), 'buyer@example.test');
+    const firstCheckout = service.checkout(deposit.token, 'buyer@example.test');
     await Promise.race([requested, firstCheckout.then(() => assert.fail('Checkout finished before calling YooKassa'))]);
     try {
-      assert.deepEqual(await service.checkout(tokenOf(deposit)), { status: 'CREATING', confirmationUrl: null });
+      assert.deepEqual(await service.checkout(deposit.token), { status: 'CREATING', confirmationUrl: null });
       assert.equal(providerCalls.length, 1, 'parallel requests share one payment attempt');
     } finally {
       release();
@@ -90,6 +85,9 @@ test('payment links keep amounts fixed, recover failed requests and settle by po
     }
     assert.deepEqual(await firstCheckout, { status: 'PENDING', confirmationUrl: 'https://yookassa.ru/example-pay' });
     const [depositCall] = providerCalls;
+    assert.match(depositCall.body.metadata.order_id, /^[1-9]\d{7}$/);
+    assert.equal(depositCall.body.metadata.bs_order_id, String(bsOrderId));
+    assert.equal(depositCall.body.description, 'Предоплата заказа №' + depositCall.body.metadata.order_id);
     assert.equal(depositCall.body.payment_method_data, undefined);
     assert.equal(depositCall.body.receipt.customer.email, 'buyer@example.test');
     assert.deepEqual(depositCall.body.receipt.items, [{
@@ -97,13 +95,13 @@ test('payment links keep amounts fixed, recover failed requests and settle by po
       quantity: 1, measure: 'piece', vat_code: 7, payment_subject: 'commodity', payment_mode: 'partial_prepayment',
     }]);
     const returnUrl = new URL(depositCall.body.confirmation.return_url);
-    assert.equal(returnUrl.hash.slice(1), tokenOf(deposit));
+    assert.equal(returnUrl.hash.slice(1), deposit.token);
     assert.equal(returnUrl.searchParams.get('returned'), '1');
     assert.equal((await prisma.paymentAttempt.findUniqueOrThrow({ where: { id: depositCall.key } })).requestBody, null);
     await tick(depositCall.key, 'succeeded');
     await tick(depositCall.key, 'succeeded');
-    assert.equal((await service.details(tokenOf(deposit))).status, 'SUCCEEDED');
-    assert.deepEqual(await service.checkout(tokenOf(deposit)), { status: 'SUCCEEDED', confirmationUrl: null });
+    assert.equal((await service.details(deposit.token)).status, 'SUCCEEDED');
+    assert.deepEqual(await service.checkout(deposit.token), { status: 'SUCCEEDED', confirmationUrl: null });
     const [depositEvent, ...duplicateEvents] = await orderEvents.list(order.id);
     assert.equal(duplicateEvents.length, 0);
     assert.equal(depositEvent.field, 'paymentSucceeded');
@@ -111,16 +109,9 @@ test('payment links keep amounts fixed, recover failed requests and settle by po
     assert.match(depositEvent.newValue, /Получена предоплата 500\s₽/);
     assert.equal(providerCalls.length, 1);
 
-    for (const invalid of ['0.99', '700001', '1.009', '-1', '1e3']) {
-      await assert.rejects(service.createLink(order.id, 'BALANCE', invalid), { status: 400 });
-    }
-    const replaced = await service.createLink(order.id, 'BALANCE', '1234');
-    const balance = await service.createLink(order.id, 'BALANCE', '1234,56');
-    assert.notEqual(balance.url, replaced.url);
-    await assert.rejects(service.details(tokenOf(replaced)), { status: 404 });
-
+    const balance = await existingLink('BALANCE', 123456);
     onCreate = async () => { throw new Error('test network failure'); };
-    await assert.rejects(service.checkout(tokenOf(balance)), { status: 502 });
+    await assert.rejects(service.checkout(balance.token), { status: 502 });
     const failedCall = providerCalls.at(-1);
     assert.equal(failedCall.body.amount.value, '1234.56');
     assert.deepEqual(failedCall.body.payment_method_data, { type: 'sbp' });
@@ -129,16 +120,16 @@ test('payment links keep amounts fixed, recover failed requests and settle by po
       description: 'Картина на металле', amount: { value: '1234.56', currency: 'RUB' },
       quantity: 1, measure: 'piece', vat_code: 7, payment_subject: 'commodity', payment_mode: 'full_payment',
     }]);
-    await assert.rejects(service.createLink(order.id, 'BALANCE', '1200'), { status: 409 });
     await prisma.paymentAttempt.update({ where: { id: failedCall.key }, data: { nextCheckAt: new Date(0) } });
     onCreate = async () => {};
-    assert.equal((await service.checkout(tokenOf(balance), 'different@example.test')).status, 'PENDING');
+    assert.equal((await service.checkout(balance.token, 'different@example.test')).status, 'PENDING');
     assert.deepEqual(providerCalls.at(-1), failedCall, 'retry must keep its original key and payload');
     await tick(failedCall.key, 'canceled');
-    assert.equal((await service.details(tokenOf(balance))).status, 'CANCELED');
+    assert.equal((await service.details(balance.token)).status, 'CANCELED');
     assert.equal((await orderEvents.list(order.id)).length, 1, 'no chat message for failure or cancellation');
-    assert.equal((await service.checkout(tokenOf(balance), 'new@example.test')).status, 'PENDING');
+    assert.equal((await service.checkout(balance.token, 'new@example.test')).status, 'PENDING');
     assert.notEqual(providerCalls.at(-1).key, failedCall.key);
+    assert.equal(providerCalls.at(-1).body.metadata.order_id, failedCall.body.metadata.order_id);
     assert.equal(providerCalls.at(-1).body.receipt.customer.email, 'new@example.test');
     await tick(providerCalls.at(-1).key, 'succeeded');
     const events = await orderEvents.list(order.id);
@@ -148,6 +139,179 @@ test('payment links keep amounts fixed, recover failed requests and settle by po
     await prisma.paymentAttempt.deleteMany({ where: { link: { bsOrderId } } });
     await prisma.orderPaymentLink.deleteMany({ where: { bsOrderId } });
     await prisma.order.delete({ where: { id: order.id } });
+    await prisma.$disconnect();
+  }
+});
+
+test('lead links and BlueSales outbox survive concurrent opens, polling and uncertain delivery', { skip: !databaseUrl }, async t => {
+  Object.assign(process.env, {
+    TERMINAL_ID: 'test-shop', TERMINAL_SECRET: 'test-secret', DEFAULT_CHECKS_MAIL: 'test@example.org',
+    YOOKASSA_SBP_TERMINAL_ID: '', YOOKASSA_SBP_TERMINAL_SECRET: '',
+  });
+  const prisma = new PrismaClient({ datasourceUrl: databaseUrl });
+  const bsCustomerId = 1900000002;
+  const leadId = String(bsCustomerId);
+  let field = 'Старая запись менеджера';
+  let writes = 0;
+  let loseAnswer = true;
+  const api = {
+    isConfigured: true,
+    async getCustomersByIds(ids) {
+      assert.deepEqual(ids, [bsCustomerId]);
+      return [{ id: bsCustomerId, customFields: [{ fieldId: 18329, value: field }] }];
+    },
+    async send(method, data) {
+      assert.equal(method, 'customers.update');
+      assert.equal(data.id, bsCustomerId);
+      assert.equal(data.customFields.length, 1);
+      assert.equal(data.customFields[0].fieldId, 18329);
+      writes++;
+      field = data.customFields[0].value;
+      if (loseAnswer) { loseAnswer = false; throw new Error('lost response'); }
+    },
+  };
+  const outbox = new LeadPaymentsService(prisma, api);
+  const service = new PaymentsService(prisma, new YooKassaService(), outbox);
+  const other = new PaymentsService(prisma, new YooKassaService(), outbox);
+  const requests = [];
+  const records = new Map();
+  let sbpOnly = true;
+  let failCreate = false;
+  t.mock.method(global, 'fetch', async (url, init) => {
+    const path = new URL(url).pathname;
+    if (path === '/v3/me') {
+      return Response.json({ payment_methods: sbpOnly ? ['sbp'] : ['sbp', 'bank_card'] });
+    }
+    if (init.method === 'GET') return Response.json(records.get(path));
+    const key = init.headers.get('Idempotence-Key');
+    const body = JSON.parse(init.body);
+    requests.push({ path, key, body });
+    if (failCreate) { failCreate = false; throw new Error('network'); }
+    const id = randomUUID();
+    const record = path === '/v3/invoices'
+      ? { id, status: 'pending', metadata: body.metadata, delivery_method: { url: 'https://yookassa.ru/invoice' } }
+      : { id, status: 'pending', metadata: body.metadata, amount: body.amount, confirmation: { confirmation_url: 'https://yookassa.ru/sbp' } };
+    records.set(path + '/' + id, record);
+    return Response.json(record);
+  });
+  const tick = async key => {
+    await prisma.paymentAttempt.update({ where: { id: key }, data: { nextCheckAt: new Date(0) } });
+    await Promise.all([service.pollPayments(), other.pollPayments()]);
+  };
+  const lead = () => prisma.lead.findUniqueOrThrow({ where: { bsCustomerId } });
+  await prisma.lead.create({ data: { bsCustomerId } });
+  try {
+    for (const invalid of ['0.99', '700001', '1.009', '-1', '1e3']) {
+      await assert.rejects(service.open('pre', leadId, invalid), { status: 400 });
+    }
+    await assert.rejects(service.open('unknown', leadId, '100'), { status: 400 });
+    await assert.rejects(service.open('pre', '2147483648', '100'), { status: 400 });
+    await assert.rejects(service.open('pre', '1900000003', '100'), { status: 404 });
+    assert.equal(requests.length, 0);
+    const start = Date.now();
+    const opened = await Promise.all(['735', '735.00', '735,0', '0735'].map(value => service.open('pre', leadId, value)));
+    assert.equal(new Set(opened.map(r => r.token)).size, 1);
+    assert.equal(requests.length, 1);
+    const pre = requests[0];
+    const number = pre.body.metadata.order_id;
+    assert.match(number, /^[1-9]\d{7}$/);
+    assert.ok(opened.every(result => result.orderNumber === number));
+    assert.equal(pre.body.description, 'Предоплата заказа №' + number);
+    assert.equal(pre.body.payment_data.description, pre.body.description);
+    assert.equal(pre.body.payment_data.metadata.order_id, number);
+    assert.equal(pre.body.metadata.bs_customer_id, leadId);
+    assert.equal(pre.path, '/v3/invoices');
+    assert.equal(pre.body.payment_data.amount.value, '735.00');
+    assert.equal(pre.body.payment_data.receipt.customer.email, 'test@example.org');
+    assert.equal(pre.body.payment_data.receipt.items[0].vat_code, 7);
+    assert.equal(pre.body.payment_data.receipt.items[0].payment_mode, 'partial_prepayment');
+    const created = Date.parse(pre.body.expires_at) - 10800000;
+    assert.ok(created >= start && created <= Date.now());
+    const invoice = [...records.values()][0];
+    const paymentId = randomUUID();
+    invoice.status = 'succeeded';
+    invoice.payment_details = { id: paymentId };
+    records.set('/v3/payments/' + paymentId, {
+      id: paymentId, status: 'succeeded', invoice_details: { id: invoice.id },
+      amount: pre.body.payment_data.amount, metadata: pre.body.payment_data.metadata,
+      captured_at: '2026-12-13T21:30:45.000Z',
+    });
+    await tick(pre.key);
+    await tick(pre.key);
+    assert.equal((await service.open('pre', leadId, '735')).status, 'SUCCEEDED');
+    assert.equal(requests.length, 1);
+    const line = '735 р. 14.12.2026 00:30:45 ' + number;
+    assert.equal((await service.details(opened[0].token)).orderNumber, number);
+    assert.equal((await lead()).payments, line);
+    await outbox.syncPayments();
+    assert.equal(field, 'Старая запись менеджера\n' + line);
+    assert.ok((await lead()).paymentsSyncAt);
+    await prisma.lead.update({ where: { bsCustomerId }, data: { paymentsSyncAt: new Date(0) } });
+    await outbox.syncPayments();
+    assert.equal(writes, 1);
+    assert.equal((await lead()).paymentsSyncAt, null);
+    assert.equal((await lead()).payments, field);
+
+    // Force a collision with the first order, then allow the next number to be reserved.
+    const nextNumber = number === '99999999' ? 10000000 : Number(number) + 1;
+    const random = t.mock.method(require('node:crypto'), 'randomInt', () => nextNumber);
+    random.mock.mockImplementationOnce(() => Number(number));
+    failCreate = true;
+    await assert.rejects(service.open('end', leadId, '725.15'), { status: 502 });
+    assert.equal(random.mock.callCount(), 2);
+    random.mock.restore();
+    const failed = requests.at(-1);
+    assert.equal(failed.body.metadata.order_id, String(nextNumber));
+    await tick(failed.key);
+    assert.deepEqual(requests.at(-1), failed);
+    const balance = await service.open('end', leadId, '725.15');
+    assert.equal(balance.confirmationUrl, 'https://yookassa.ru/sbp');
+    const full = await service.open('full', leadId, '725.15');
+    assert.notEqual(full.token, balance.token);
+    assert.equal(new Set([number, full.orderNumber, balance.orderNumber]).size, 3);
+    for (const call of [failed, requests.at(-1)]) {
+      assert.equal(call.path, '/v3/payments');
+      assert.match(call.body.metadata.order_id, /^[1-9]\d{7}$/);
+      assert.ok(call.body.description.endsWith('№' + call.body.metadata.order_id));
+      assert.deepEqual(call.body.payment_method_data, { type: 'sbp' });
+      assert.equal(call.body.receipt.items[0].payment_mode, 'full_payment');
+      const p = [...records.values()].find(record => record.metadata.payment_attempt === call.key);
+      p.status = 'succeeded';
+      p.captured_at = '2026-12-14T01:00:00Z';
+    }
+    await prisma.paymentAttempt.updateMany({ where: { link: { bsCustomerId }, status: 'PENDING' }, data: { nextCheckAt: new Date(0) } });
+    await Promise.all([service.pollPayments(), other.pollPayments()]);
+    assert.equal((await lead()).payments.split('\n').length, 4);
+    await Promise.all([outbox.syncPayments(), new LeadPaymentsService(prisma, api).syncPayments()]);
+    assert.equal(writes, 2);
+    assert.equal(field.split('\n').length, 4);
+    assert.ok(field.includes(' ' + full.orderNumber));
+    assert.ok(field.includes(' ' + balance.orderNumber));
+    assert.equal((await lead()).payments, field);
+    assert.equal((await lead()).paymentsSyncAt, null);
+
+    process.env.YOOKASSA_SBP_TERMINAL_ID = 'sbp-shop';
+    process.env.YOOKASSA_SBP_TERMINAL_SECRET = 'sbp-secret';
+    await service.open('full', leadId, '1500');
+    assert.equal(requests.at(-1).path, '/v3/invoices');
+    const last = requests.at(-1);
+    const expiring = [...records.values()].find(record => record.metadata.payment_attempt === last.key);
+    await prisma.paymentAttempt.update({ where: { id: last.key }, data: { expiresAt: new Date(0) } });
+    const expired = await service.open('full', leadId, '1500');
+    assert.equal(expired.confirmationUrl, null);
+    assert.equal(requests.at(-1).key, last.key, 'never replace a pending payment based on local time');
+    expiring.status = 'canceled';
+    await tick(last.key);
+    assert.equal((await service.open('full', leadId, '1500')).confirmationUrl, 'https://yookassa.ru/invoice');
+    assert.notEqual(requests.at(-1).key, last.key);
+    assert.equal(requests.at(-1).body.metadata.order_id, last.body.metadata.order_id);
+    assert.equal((await lead()).payments, field);
+    sbpOnly = false;
+    await assert.rejects(service.open('end', leadId, '320'), { status: 503 });
+  } finally {
+    await prisma.paymentAttempt.deleteMany({ where: { link: { bsCustomerId } } });
+    await prisma.orderPaymentLink.deleteMany({ where: { bsCustomerId } });
+    await prisma.lead.delete({ where: { bsCustomerId } });
     await prisma.$disconnect();
   }
 });

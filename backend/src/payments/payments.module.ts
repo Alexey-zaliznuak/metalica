@@ -1,10 +1,13 @@
 import { Module } from '@nestjs/common';
-import { OrderPaymentLinksController, PublicPaymentsController } from './payments.controller';
+import { BluesalesModule } from '../bluesales/bluesales.module';
+import { PublicPaymentsController } from './payments.controller';
+import { LeadPaymentsService } from './lead-payments.service';
 import { PaymentsService } from './payments.service';
 import { YooKassaService } from './yookassa.service';
 
 @Module({
-  controllers: [OrderPaymentLinksController, PublicPaymentsController],
-  providers: [PaymentsService, YooKassaService],
+  imports: [BluesalesModule],
+  controllers: [PublicPaymentsController],
+  providers: [PaymentsService, YooKassaService, LeadPaymentsService],
 })
 export class PaymentsModule {}
