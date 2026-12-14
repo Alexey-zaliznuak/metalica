@@ -94,18 +94,14 @@ export class PaymentsService {
     const reference = {
       bsCustomerId, kind: LINK_KINDS[kind as keyof typeof LINK_KINDS], amountKopecks: parseKopecks(amount),
     };
-    const where = { bsCustomerId_kind_amountKopecks: reference };
-    let link = await this.prisma.orderPaymentLink.findUnique({ where });
-    if (!link) {
-      const lead = await this.prisma.lead.findUnique({ where: { bsCustomerId }, select: { id: true } });
-      if (!lead) throw new NotFoundException('Клиент не найден. Проверьте ссылку у менеджера');
-      this.yooKassa.receiptSettings(reference.kind);
-      link = await this.prisma.orderPaymentLink.upsert({
-        where, create: reference, update: { amountKopecks: reference.amountKopecks },
-      });
-    }
-    // Collect the receipt address before creating the immutable YooKassa request.
-    return { ...await this.details(link.token), token: link.token };
+    const lead = await this.prisma.lead.findUnique({ where: { bsCustomerId }, select: { id: true } });
+    if (!lead) throw new NotFoundException('Клиент не найден. Проверьте ссылку у менеджера');
+    this.yooKassa.receiptSettings(reference.kind);
+    // Each visit owns a token. Checkout reuses it after the customer chooses a receipt address.
+    const link = await this.withOrderNumberRetry(() => this.prisma.orderPaymentLink.create({
+      data: { ...reference, yooKassaOrderNumber: randomInt(10_000_000, 100_000_000) },
+    }));
+    return { ...publicDetails(link, 'READY'), token: link.token };
   }
 
   async details(token: string) {
@@ -118,7 +114,7 @@ export class PaymentsService {
   }
 
   async checkout(token: string, email?: string) {
-    const attempt = await this.reserveOrder(token, email);
+    const attempt = await this.withOrderNumberRetry(() => this.prepareAttempt(token, email));
     if (attempt.status === 'CREATING') await this.createProviderPayment(attempt);
 
     const current = await this.prisma.paymentAttempt.findUniqueOrThrow({ where: { id: attempt.id } });
@@ -188,10 +184,10 @@ export class PaymentsService {
     });
   }
 
-  private async reserveOrder(token: string, email?: string) {
+  private async withOrderNumberRetry<T>(reserve: () => Promise<T>): Promise<T> {
     for (let retry = 0; ; retry++) {
       try {
-        return await this.prepareAttempt(token, email);
+        return await reserve();
       } catch (error) {
         // A number collision rolls back the transaction before we contact YooKassa.
         if (retry >= 5 || !(error instanceof Prisma.PrismaClientKnownRequestError) ||

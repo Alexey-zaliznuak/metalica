@@ -98,7 +98,7 @@ model OrderPaymentLink {
   attempts      PaymentAttempt[]
 
   @@unique([bsOrderId, kind])
-  @@unique([bsCustomerId, kind, amountKopecks])
+  @@index([bsCustomerId])
 }
 
 model PaymentAttempt {

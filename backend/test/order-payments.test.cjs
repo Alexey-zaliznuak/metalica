@@ -209,18 +209,22 @@ test('lead links and BlueSales outbox survive concurrent opens, polling and unce
     assert.equal(requests.length, 0);
     const start = Date.now();
     const opened = await Promise.all(['735', '735.00', '735,0', '0735'].map(value => service.open('pre', leadId, value)));
-    assert.equal(new Set(opened.map(r => r.token)).size, 1);
+    assert.equal(new Set(opened.map(r => r.token)).size, opened.length);
+    assert.equal(new Set(opened.map(r => r.orderNumber)).size, opened.length);
     assert.ok(opened.every(result => result.status === 'READY'));
     assert.equal(requests.length, 0, 'opening a link must leave time to choose a receipt address');
-    await Promise.all(opened.map(result => service.checkout(result.token, 'buyer@example.org')));
+    const first = opened[0];
+    await Promise.all([service, other, service].map(worker => worker.checkout(first.token, 'buyer@example.org')));
     assert.equal(requests.length, 1);
     const pre = requests[0];
     const number = pre.body.metadata.order_id;
     assert.match(number, /^[1-9]\d{7}$/);
+    assert.equal(first.orderNumber, number);
+    assert.equal((await service.details(first.token)).status, 'PENDING');
     const reopened = await service.open('pre', leadId, '735');
-    assert.equal(reopened.orderNumber, number);
-    assert.equal(reopened.status, 'PENDING');
-    await service.checkout(reopened.token, 'other@example.org');
+    assert.notEqual(reopened.orderNumber, number);
+    assert.equal(reopened.status, 'READY');
+    await service.checkout(first.token, 'other@example.org');
     assert.equal(requests.length, 1);
     assert.equal(pre.body.description, 'Предоплата заказа №' + number);
     assert.equal(pre.body.payment_data.description, pre.body.description);
@@ -244,7 +248,11 @@ test('lead links and BlueSales outbox survive concurrent opens, polling and unce
     });
     await tick(pre.key);
     await tick(pre.key);
-    assert.equal((await service.open('pre', leadId, '735')).status, 'SUCCEEDED');
+    assert.equal((await service.details(first.token)).status, 'SUCCEEDED');
+    const afterSuccess = await service.open('pre', leadId, '735');
+    assert.equal(afterSuccess.status, 'READY');
+    assert.notEqual(afterSuccess.orderNumber, number);
+    assert.notEqual(afterSuccess.token, first.token);
     assert.equal(requests.length, 1);
     const line = '735 р. 14.12.2026 00:30:45 ' + number;
     assert.equal((await service.details(opened[0].token)).orderNumber, number);
@@ -259,28 +267,31 @@ test('lead links and BlueSales outbox survive concurrent opens, polling and unce
     assert.equal((await lead()).payments, field);
 
     // Force a collision with the first order, then allow the next number to be reserved.
-    const nextNumber = number === '99999999' ? 10000000 : Number(number) + 1;
+    const taken = new Set([...opened, reopened, afterSuccess].map(link => Number(link.orderNumber)));
+    let nextNumber = 10000000;
+    while (taken.has(nextNumber)) nextNumber++;
     const random = t.mock.method(require('node:crypto'), 'randomInt', () => nextNumber);
     random.mock.mockImplementationOnce(() => Number(number));
     failCreate = true;
-    const balanceLink = await service.open('end', leadId, '725.15');
-    await assert.rejects(service.checkout(balanceLink.token), { status: 502 });
+    const balance = await service.open('end', leadId, '725.15');
     assert.equal(random.mock.callCount(), 2);
     random.mock.restore();
+    await assert.rejects(service.checkout(balance.token), { status: 502 });
     const failed = requests.at(-1);
     assert.equal(failed.body.receipt.customer.email, 'leads@stick-art.ru');
     assert.equal(failed.body.metadata.order_id, String(nextNumber));
     await tick(failed.key);
     assert.deepEqual(requests.at(-1), failed);
-    const balance = await service.open('end', leadId, '725.15');
     assert.equal((await service.checkout(balance.token)).confirmationUrl, 'https://yookassa.ru/sbp');
-    const fullLink = await service.open('full', leadId, '725.15');
-    await service.checkout(fullLink.token, ' client@example.org ');
-    assert.equal(requests.at(-1).body.receipt.customer.email, 'client@example.org');
     const full = await service.open('full', leadId, '725.15');
-    assert.notEqual(full.token, balance.token);
-    assert.equal(new Set([number, full.orderNumber, balance.orderNumber]).size, 3);
-    for (const call of [failed, requests.at(-1)]) {
+    await service.checkout(full.token, ' client@example.org ');
+    assert.equal(requests.at(-1).body.receipt.customer.email, 'client@example.org');
+    const secondFull = await service.open('full', leadId, '725.15');
+    await service.checkout(secondFull.token);
+    assert.equal(requests.at(-1).body.receipt.customer.email, 'leads@stick-art.ru');
+    assert.notEqual(requests.at(-1).key, requests.at(-2).key);
+    assert.equal(new Set([number, full.orderNumber, secondFull.orderNumber, balance.orderNumber]).size, 4);
+    for (const call of [failed, requests.at(-2), requests.at(-1)]) {
       assert.equal(call.path, '/v3/payments');
       assert.match(call.body.metadata.order_id, /^[1-9]\d{7}$/);
       assert.ok(call.body.description.endsWith('№' + call.body.metadata.order_id));
@@ -292,11 +303,12 @@ test('lead links and BlueSales outbox survive concurrent opens, polling and unce
     }
     await prisma.paymentAttempt.updateMany({ where: { link: { bsCustomerId }, status: 'PENDING' }, data: { nextCheckAt: new Date(0) } });
     await Promise.all([service.pollPayments(), other.pollPayments()]);
-    assert.equal((await lead()).payments.split('\n').length, 4);
+    assert.equal((await lead()).payments.split('\n').length, 5);
     await Promise.all([outbox.syncPayments(), new LeadPaymentsService(prisma, api).syncPayments()]);
     assert.equal(writes, 2);
-    assert.equal(field.split('\n').length, 4);
+    assert.equal(field.split('\n').length, 5);
     assert.ok(field.includes(' ' + full.orderNumber));
+    assert.ok(field.includes(' ' + secondFull.orderNumber));
     assert.ok(field.includes(' ' + balance.orderNumber));
     assert.equal((await lead()).payments, field);
     assert.equal((await lead()).paymentsSyncAt, null);
@@ -315,7 +327,8 @@ test('lead links and BlueSales outbox survive concurrent opens, polling and unce
     assert.equal(requests.at(-1).key, last.key, 'never replace a pending payment based on local time');
     expiring.status = 'canceled';
     await tick(last.key);
-    assert.equal((await service.open('full', leadId, '1500')).status, 'CANCELED');
+    assert.equal((await service.details(invoiceLink.token)).status, 'CANCELED');
+    assert.equal((await service.open('full', leadId, '1500')).status, 'READY');
     assert.equal((await service.checkout(invoiceLink.token, 'new@example.org')).confirmationUrl, 'https://yookassa.ru/invoice');
     assert.equal(requests.at(-1).body.payment_data.receipt.customer.email, 'new@example.org');
     assert.notEqual(requests.at(-1).key, last.key);

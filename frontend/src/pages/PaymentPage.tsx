@@ -13,8 +13,21 @@ const publicClient = axios.create({ baseURL: '/api/payments' })
 type PaymentSession = PaymentDetails & { token: string }
 
 export default function PaymentPage() {
-  const { pathname, hash } = useLocation()
-  return <PaymentForm key={pathname + hash} />
+  const { key } = useLocation()
+  const { kind } = useParams()
+  const [restores, setRestores] = useState(0)
+
+  useEffect(() => {
+    if (!kind) return
+    // Back/forward cache restores a live form without remounting React.
+    const onShow = (event: PageTransitionEvent) => {
+      if (event.persisted) setRestores(count => count + 1)
+    }
+    window.addEventListener('pageshow', onShow)
+    return () => window.removeEventListener('pageshow', onShow)
+  }, [kind])
+
+  return <PaymentForm key={key + ':' + restores} />
 }
 
 function PaymentForm() {
@@ -29,24 +42,27 @@ function PaymentForm() {
   const [submitting, setSubmitting] = useState(false)
   const [refresh, setRefresh] = useState(0)
   const checkoutInFlight = useRef(false)
+  const visitToken = useRef(kind ? '' : hash.slice(1))
+  const opening = useRef<Promise<PaymentSession> | null>(null)
 
   useEffect(() => {
     const request = new AbortController()
     let timer: number | undefined
-    let token = kind ? '' : hash.slice(1)
     async function load() {
       try {
-        const options = { signal: request.signal }
+        const token = visitToken.current
         let data: PaymentSession
         if (token) {
-          const details = await publicClient.post<PaymentDetails>('/details', { token }, options)
+          const details = await publicClient.post<PaymentDetails>('/details', { token }, { signal: request.signal })
           data = { ...details.data, token }
         } else {
-          const session = await publicClient.post<PaymentSession>('/open', { kind, leadId, amount }, options)
-          data = session.data
-          token = data.token
+          // Share the initial request across effect reruns within this visit only.
+          opening.current ??= publicClient.post<PaymentSession>('/open', { kind, leadId, amount })
+            .then(response => response.data)
+          data = await opening.current
         }
         if (request.signal.aborted) return
+        visitToken.current = data.token
         setPayment(data)
         setError(null)
         if (data.status === 'PENDING' || data.status === 'WAITING_FOR_CAPTURE' || data.status === 'CREATING') {
@@ -54,13 +70,14 @@ function PaymentForm() {
         }
       } catch (err) {
         if (request.signal.aborted) return
+        opening.current = null
         setError(describeApiError(err, 'Не удалось проверить статус оплаты'))
       }
     }
-    if (token || kind) void load()
+    if (visitToken.current || kind) void load()
     else setError('Ссылка на оплату недействительна')
     return () => { request.abort(); window.clearTimeout(timer) }
-  }, [refresh, hash, kind, leadId, amount])
+  }, [refresh, kind, leadId, amount])
 
   async function proceed(event: FormEvent) {
     event.preventDefault()
