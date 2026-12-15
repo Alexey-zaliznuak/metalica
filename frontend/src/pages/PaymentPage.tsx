@@ -120,6 +120,7 @@ function PaymentForm() {
       <article className={styles.card}>
         <header className={styles.header}>
           <img src={yooKassaLogo} alt="ЮKassa" width="68" height="16" />
+          <span>Металлити</span>
         </header>
         <form className={styles.form} onSubmit={proceed}>
           <h1 className={styles.heading}>
