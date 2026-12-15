@@ -1122,6 +1122,8 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
       orderStatusObservedAt: statusObservedAt,
     };
     const infoData = {
+      archiveMissingDays: 0,
+      archiveLastMissingAt: null,
       bsCustomerId: bsOrder.customer?.id ?? null,
       bsNumber: orderNumber,
       crmStatusId: crm?.id ?? null,
@@ -1359,7 +1361,7 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
         if (!this.inboundSyncEnabled) return;
         await this.prisma.bluesalesOrderInfo.update({
           where: { orderId: sameNumber.id },
-          data: { bsOrderId: bsOrder.id },
+          data: { bsOrderId: bsOrder.id, archiveMissingDays: 0, archiveLastMissingAt: null },
         });
         await this.upsertOrder(
           bsOrder,

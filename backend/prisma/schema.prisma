@@ -318,6 +318,9 @@ model BluesalesOrderInfo {
   orderId               Int       @unique
   // id заказа в BlueSales — ключ идемпотентности импорта
   bsOrderId             Int       @unique
+  // Distinct nightly archive checks since the last positive BlueSales response.
+  archiveMissingDays    Int       @default(0)
+  archiveLastMissingAt  DateTime?
   // id клиента (customer.id) в BlueSales на момент синка заказа
   bsCustomerId          Int?
   bsNumber              String?

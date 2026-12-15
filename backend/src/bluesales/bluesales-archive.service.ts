@@ -1,15 +1,15 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { BluesalesArchiveCursor, Prisma } from '@prisma/client';
-import { CLEANUP_TAG } from '../orders/order-lifecycle.policy';
+import { ARCHIVE_MISSING_DAYS, CLEANUP_TAG } from '../orders/order-lifecycle.policy';
 import { PrismaService } from '../prisma/prisma.service';
-import { BluesalesApiService, BluesalesSyncPausedError } from './bluesales-api.service';
+import { BluesalesApiService, BluesalesSyncPausedError, GetOrdersResponse } from './bluesales-api.service';
 import { BluesalesSyncService } from './bluesales-sync.service';
 import { DAY_MS, USAGE_TIME_ZONE, usagePeriodStart } from './bluesales-usage';
 
 const BATCH_SIZE = 20;
 const WINDOW_MS = 30 * 60_000;
-type Candidate = { orderId: number; bsOrderId: number; orderDate: Date };
+type Candidate = { orderId: number; bsOrderId: number; orderDate: Date; archiveMissingDays: number };
 
 @Injectable()
 export class BluesalesArchiveService implements OnModuleDestroy {
@@ -29,19 +29,55 @@ export class BluesalesArchiveService implements OnModuleDestroy {
 
   private candidates(cursor: BluesalesArchiveCursor | null) {
     // Use the CRM creation date only for records without a BlueSales date.
-    // A pending and a completed cleanup both have the same tag.
+    // Keep checking missing orders until cleanup so a return can cancel it.
     return this.prisma.$queryRaw<Candidate[]>`
-      SELECT i."orderId", i."bsOrderId", COALESCE(i."bsCreatedAt", o."createdAt") AS "orderDate"
+      SELECT i."orderId", i."bsOrderId", i."archiveMissingDays", COALESCE(i."bsCreatedAt", o."createdAt") AS "orderDate"
       FROM "BluesalesOrderInfo" i JOIN "Order" o ON o.id = i."orderId"
       WHERE NOT EXISTS (
         SELECT 1 FROM "OrderSystemTag" t
         WHERE t."orderId" = i."orderId" AND t.kind = ${CLEANUP_TAG}
+          AND (t."completedAt" IS NOT NULL OR i."archiveMissingDays" < ${ARCHIVE_MISSING_DAYS})
       )
       ${cursor ? Prisma.sql`AND (COALESCE(i."bsCreatedAt", o."createdAt"), i."orderId")
                             > (${cursor.orderDate}::timestamptz AT TIME ZONE 'UTC', ${cursor.orderId})` : Prisma.empty}
       ORDER BY "orderDate", i."orderId"
       LIMIT ${BATCH_SIZE + 1}
     `;
+  }
+
+  private async recordAbsences(batch: Candidate[], result: GetOrdersResponse, observedAt: Date) {
+    const returned = new Set(result.orders.map(order => order.id));
+    // A positive response is enough to cancel a pending deletion even when
+    // importing the customer or the rest of the order subsequently fails.
+    const found = batch.filter(row => row.archiveMissingDays && returned.has(row.bsOrderId));
+    if (found.length) {
+      await this.prisma.bluesalesOrderInfo.updateMany({
+        where: { bsOrderId: { in: found.map(row => row.bsOrderId) } },
+        data: { archiveMissingDays: 0, archiveLastMissingAt: null },
+      });
+    }
+
+    // Require a complete page with at least one requested ID as a control.
+    if (!returned.size || result.notReturnedCount !== 0 || result.count !== result.orders.length ||
+        returned.size !== result.orders.length || result.orders.some(order =>
+          !Number.isSafeInteger(order.id) || !batch.some(row => row.bsOrderId === order.id))) return 0;
+    const missing = batch.filter(row => !returned.has(row.bsOrderId));
+    if (!missing.length || this.stopping || !this.sync.canRefreshFromBluesales) return 0;
+
+    const { count } = await this.prisma.bluesalesOrderInfo.updateMany({
+      where: {
+        bsOrderId: { in: missing.map(row => row.bsOrderId) },
+        lastSyncedAt: { lte: observedAt },
+        // The entire 04:30–05:00 window belongs to a single API day.
+        OR: [{ archiveLastMissingAt: null }, { archiveLastMissingAt: { lt: usagePeriodStart(observedAt) } }],
+        order: { OR: [
+          { printPhotos: { some: {} } },
+          { messages: { some: { attachments: { some: {} } } } },
+        ] },
+      },
+      data: { archiveMissingDays: { increment: 1 }, archiveLastMissingAt: observedAt },
+    });
+    return count;
   }
 
   @Cron('30 4 * * *', { timeZone: USAGE_TIME_ZONE })
@@ -52,6 +88,7 @@ export class BluesalesArchiveService implements OnModuleDestroy {
     this.running = true;
     let updated = 0;
     let requested = 0;
+    let missingWithMedia = 0;
     // A refreshed creation date can move an order past the current cursor.
     const seen = new Set<number>();
     try {
@@ -63,11 +100,14 @@ export class BluesalesArchiveService implements OnModuleDestroy {
         if (batch.length) {
           if (this.stopping || !this.sync.canRefreshFromBluesales || Date.now() >= end) return;
           const observedAt = new Date();
-          const orders = await this.api.getOrdersByIds(batch.map(row => row.bsOrderId), {
+          const result = await this.api.getOrdersByIdsPage(batch.map(row => row.bsOrderId), {
             label: 'order-archive-sync', budgetPeriodStart,
           });
+          if (this.stopping || !this.sync.canRefreshFromBluesales) return;
           requested += batch.length;
-          const byId = new Map(orders.map(order => [order.id, order]));
+          if (!Array.isArray(result?.orders)) throw new Error('В ответе BlueSales отсутствует список заказов');
+          missingWithMedia += await this.recordAbsences(batch, result, observedAt);
+          const byId = new Map(result.orders.map(order => [order.id, order]));
           for (const row of batch) {
             if (this.stopping || !this.sync.canRefreshFromBluesales) return;
             seen.add(row.bsOrderId);
@@ -99,7 +139,7 @@ export class BluesalesArchiveService implements OnModuleDestroy {
       else this.logger.error(`Синхронизация архива BlueSales: ${(error as Error).message}`);
     } finally {
       this.running = false;
-      this.logger.log(`Архив BlueSales: запрошено ${requested}, обновлено ${updated}`);
+      this.logger.log(`Архив BlueSales: запрошено ${requested}, обновлено ${updated}, пропусков с медиа ${missingWithMedia}`);
     }
   }
 }

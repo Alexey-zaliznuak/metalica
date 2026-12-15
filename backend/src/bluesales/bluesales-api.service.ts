@@ -716,7 +716,18 @@ export class BluesalesApiService {
     respectSyncSchedule?: boolean,
   ): Promise<BsOrder[]> {
     if (ids.length === 0) return [];
-    const result = await this.send<GetOrdersResponse>(
+    const result = await this.getOrdersByIdsPage(ids, options, respectSyncSchedule);
+    return result.orders ?? [];
+  }
+
+  /** Preserve pagination metadata when absence from the result matters. */
+  async getOrdersByIdsPage(
+    ids: number[],
+    options: BsRequestPriority | BsRequestOptions,
+    respectSyncSchedule?: boolean,
+  ): Promise<GetOrdersResponse> {
+    if (!ids.length) throw new Error('Для запроса BlueSales нужны ID заказов');
+    return this.send<GetOrdersResponse>(
       'orders.get',
       {
         dateFrom: null,
@@ -731,7 +742,6 @@ export class BluesalesApiService {
       options,
       respectSyncSchedule,
     );
-    return result.orders ?? [];
   }
 
   /**

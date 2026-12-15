@@ -6,6 +6,7 @@ export const LIFECYCLE_STATUSES = {
 export const CLEANUP_TAG = 'ATTACHMENT_CLEANUP';
 export const COMPLETE_TAG = 'AUTO_COMPLETE';
 export const CLEANUP_DELAY_MS = 7 * 24 * 60 * 60 * 1000;
+export const ARCHIVE_MISSING_DAYS = 3;
 
 const moscowDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Moscow' });
 
@@ -46,4 +47,18 @@ export function attachmentCleanupEligible(
     orderStatusEnteredAt != null &&
     moscowDate.format(orderStatusEnteredAt) < twoMonthsAgo(now)
   );
+}
+
+// Missing orders need a new observation after the grace period. A stopped
+// archive job or an exhausted API budget must never authorize a deletion.
+export function archiveMissingEligible(
+  order: { archiveMissingDays: number; archiveLastMissingAt: Date | null },
+  now: Date,
+  markedAt?: Date,
+): boolean {
+  const last = order.archiveLastMissingAt;
+  if (!last || order.archiveMissingDays < ARCHIVE_MISSING_DAYS) return false;
+  if (!markedAt) return true;
+  return last.getTime() >= markedAt.getTime() + CLEANUP_DELAY_MS &&
+    last <= now && now.getTime() - last.getTime() < 24 * 60 * 60_000;
 }

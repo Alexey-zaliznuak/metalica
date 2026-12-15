@@ -7,6 +7,8 @@ const { BluesalesSyncService } = require('../dist/bluesales/bluesales-sync.servi
 const { BluesalesMetricsService } = require('../dist/bluesales/bluesales-metrics.service');
 const { USAGE_TARGET_MS, usagePeriodStart } = require('../dist/bluesales/bluesales-usage');
 const { OrderLifecycleService } = require('../dist/orders/order-lifecycle.service');
+const { ProductionFilesService } = require('../dist/orders/production-files.service');
+const { StorageCleanupService } = require('../dist/storage/storage-cleanup.service');
 const { CLEANUP_TAG, COMPLETE_TAG, LIFECYCLE_STATUSES } = require('../dist/orders/order-lifecycle.policy');
 
 const config = { get: (key, fallback) => ({ BLUESALES_LOGIN: 'test', BLUESALES_PASSWORD: 'test' })[key] ?? fallback };
@@ -116,4 +118,84 @@ test('archive resumes oldest-first after budget exhaustion and feeds the regular
   await lifecycle.tick(CLEANUP_TAG, false);
   const tag = await prisma.orderSystemTag.findUniqueOrThrow({ where: { orderId_kind: { orderId: info.orderId, kind: CLEANUP_TAG } } });
   assert.equal(tag.completedAt, null);
+});
+
+test('only repeated, confirmed omissions authorize cleanup, and a return cancels it', { skip: !url }, async t => {
+  assert.equal(new URL(url).hostname, '127.0.0.1');
+  assert.equal(new URL(url).pathname, '/archive_test');
+  const prisma = new PrismaClient({ datasourceUrl: url });
+  assert.equal(await prisma.order.count(), 0);
+  t.after(async () => {
+    await prisma.storedFileDeletion.deleteMany({ where: { orderNumber: { startsWith: 'missing-test-' } } });
+    await prisma.order.deleteMany({ where: { orderNumber: { startsWith: 'missing-test-' } } });
+    await prisma.user.deleteMany({ where: { username: 'archive-test' } });
+    await prisma.$disconnect();
+  });
+  const old = new Date('2024-01-01T00:00:00Z');
+  const author = await prisma.user.create({ data: { username: 'archive-test', name: 'test', passwordHash: 'unused' } });
+  const photo = id => ({ filename: 'test.jpg', objectKey: 'missing-test-' + id + '.jpg', createdAt: old });
+  for (const id of [1, 2, 3, 4, 6]) {
+    await prisma.order.create({ data: {
+      orderNumber: 'missing-test-' + id, source: 'BLUESALES',
+      bluesalesInfo: { create: { bsOrderId: id, bsCreatedAt: old, lastSyncedAt: old, orderStatusId: 145338 } },
+      printPhotos: [1, 2, 6].includes(id) ? { create: photo(id) } : undefined,
+      messages: id === 1 ? { create: { authorId: author.id, attachments: { create: photo(5) } } } : undefined,
+    } });
+  }
+  const info = id => prisma.bluesalesOrderInfo.findUniqueOrThrow({ where: { bsOrderId: id } });
+  const tags = () => prisma.orderSystemTag.findMany({ where: { kind: CLEANUP_TAG }, orderBy: { orderId: 'asc' } });
+  const inbound = { enabled: true };
+  const control = { id: 4, date: old.toISOString(), orderStatus: { id: 145338, name: 'Новый' } };
+  const partial = { orders: [control], count: 1, notReturnedCount: 0 };
+  let page = partial;
+  const api = { isConfigured: true, getOrdersByIdsPage: async () => page };
+  const sync = new BluesalesSyncService(api, prisma, config, {}, {}, inbound);
+  const job = new BluesalesArchiveService(prisma, api, sync);
+  const cleanup = new StorageCleanupService(prisma);
+  const lifecycle = new OrderLifecycleService(prisma, cleanup, new ProductionFilesService(prisma, null, cleanup));
+  t.mock.timers.enable({ apis: ['Date'], now: at('04:30:00', 16) });
+  const night = async (day, response = partial) => {
+    t.mock.timers.setTime(at('04:30:00', day).getTime());
+    page = response;
+    await job.refreshOldOrders();
+  };
+  await night(16, { orders: [], count: 0, notReturnedCount: 0 });
+  await night(16, { ...partial, notReturnedCount: 1 });
+  await night(16, { ...partial, count: 2 });
+  await night(16, { ...partial, orders: [{ id: 777 }] });
+  assert.equal((await info(1)).archiveMissingDays, 0);
+  await night(16);
+  await night(16);
+  assert.equal((await info(1)).archiveMissingDays, 1);
+  await night(17);
+  await lifecycle.tick(CLEANUP_TAG, true);
+  assert.deepEqual(await tags(), []);
+  await night(18);
+  await lifecycle.tick(CLEANUP_TAG, false);
+  assert.equal((await tags()).length, 3);
+  assert.equal((await info(3)).archiveMissingDays, 0, 'orders without media are ignored');
+  // PostgreSQL defaults use the real database clock, align the tags with the test clock.
+  await prisma.orderSystemTag.updateMany({ data: { markedAt: at('06:00:00', 18) } });
+  await night(19, { ...partial, count: 2, orders: [control, { ...control, id: 2 }] });
+  assert.equal((await info(2)).archiveMissingDays, 0);
+  await lifecycle.tick(CLEANUP_TAG, true);
+  assert.equal((await tags()).length, 2);
+  await prisma.attachment.create({ data: {
+    ...photo(7), createdAt: at('10:00:00', 24), printPhotoOrderId: (await info(6)).orderId,
+  } });
+  await night(25);
+  await lifecycle.tick(CLEANUP_TAG, true);
+  assert.equal(await prisma.attachment.count(), 5);
+  await night(26, { orders: [], count: 0, notReturnedCount: 0 });
+  await lifecycle.tick(CLEANUP_TAG, true);
+  assert.equal(await prisma.attachment.count(), 5, 'no fresh confirmation after seven days');
+  await night(27);
+  await lifecycle.tick(CLEANUP_TAG, true);
+  assert.deepEqual((await prisma.attachment.findMany({ orderBy: { id: 'asc' } })).map(a => a.objectKey),
+    [photo(2).objectKey, photo(6).objectKey, photo(7).objectKey]);
+  assert.ok((await tags())[0].completedAt);
+  assert.equal((await tags())[1].markedAt.getTime(), Date.now(), 'new uploads restart the grace period');
+  assert.equal(await prisma.storedFileDeletion.count({ where: { objectKey: { in: [photo(1).objectKey, photo(5).objectKey] } } }), 2);
+  assert.equal(await prisma.order.count(), 5);
+  assert.equal(await prisma.message.count(), 1);
 });

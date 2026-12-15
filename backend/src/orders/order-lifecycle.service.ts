@@ -3,7 +3,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { StorageCleanupService } from '../storage/storage-cleanup.service';
 import { ProductionFilesService } from './production-files.service';
 import { OrdersService } from './orders.service';
-import { attachmentCleanupEligible, CLEANUP_DELAY_MS, COMPLETE_TAG, LIFECYCLE_STATUSES, lifecycleEligible } from './order-lifecycle.policy';
+import { archiveMissingEligible, attachmentCleanupEligible, CLEANUP_DELAY_MS, COMPLETE_TAG, LIFECYCLE_STATUSES, lifecycleEligible } from './order-lifecycle.policy';
 import { imagePreviewKeys } from '../storage/image-preview';
 
 @Injectable()
@@ -35,9 +35,10 @@ export class OrderLifecycleService {
         });
         info.orderStatusEnteredAt = now;
       }
+      const missing = !completion && archiveMissingEligible(info, now);
       const eligible = completion
         ? lifecycleEligible(info.orderStatusId, info.rawPayload, now, true)
-        : attachmentCleanupEligible(info, now);
+        : attachmentCleanupEligible(info, now) || missing;
       if (eligible) {
         const previous = await tx.orderSystemTag.findUnique({ where: { orderId_kind: { orderId: row.orderId, kind } } });
         const tag = await tx.orderSystemTag.upsert({ where: { orderId_kind: { orderId: row.orderId, kind } },
@@ -53,6 +54,7 @@ export class OrderLifecycleService {
           return { event: 'tag_rearmed', ...context, markedAt, scheduledAt: new Date(markedAt.getTime() + CLEANUP_DELAY_MS), actionEnabled: enabled };
         }
         if (!previous) return { event: 'tag_added', ...context, markedAt: tag.markedAt,
+          ...(missing ? { reason: 'missing_from_bluesales', missingDays: info.archiveMissingDays } : {}),
           scheduledAt: completion ? null : new Date(tag.markedAt.getTime() + CLEANUP_DELAY_MS), actionEnabled: enabled };
       } else {
         // Re-entering eligibility starts a fresh grace period. Completed tags retain history.
@@ -96,9 +98,20 @@ export class OrderLifecycleService {
       const info = await tx.bluesalesOrderInfo.findUnique({ where: { orderId }, include: { order: { select: { orderNumber: true } } } });
       const tag = await tx.orderSystemTag.findUnique({ where: { id: tagId } });
       const now = new Date();
-      if (!info || !tag || tag.completedAt || tag.markedAt.getTime() >= now.getTime() - CLEANUP_DELAY_MS || !attachmentCleanupEligible(info, now)) return;
+      if (!info || !tag || tag.completedAt || tag.markedAt.getTime() >= now.getTime() - CLEANUP_DELAY_MS) return;
+      const byStatus = attachmentCleanupEligible(info, now);
+      if (!byStatus && !archiveMissingEligible(info, now, tag.markedAt)) return;
       const where = { OR: [{ printPhotoOrderId: orderId }, { message: { orderId } }] };
-      const attachments = await tx.attachment.findMany({ where, orderBy: { id: 'asc' }, take: 100 });
+      // New photos are a sign the local order is still in use. Give them a full
+      // grace period and require another archive check after that period.
+      if (!byStatus && await tx.attachment.findFirst({
+        where: { ...where, createdAt: { gt: tag.markedAt } }, select: { id: true },
+      })) {
+        await tx.orderSystemTag.update({ where: { id: tag.id }, data: { markedAt: now } });
+        return { event: 'tag_rearmed', orderId, reason: 'new_media', markedAt: now };
+      }
+      const eligibleFiles = byStatus ? where : { ...where, createdAt: { lte: tag.markedAt } };
+      const attachments = await tx.attachment.findMany({ where: eligibleFiles, orderBy: { id: 'asc' }, take: 100 });
       const ids = attachments.map((a) => a.id);
       const context = { orderId, orderNumber: info.order.orderNumber };
       await this.production.scheduleDeletion(tx, { attachmentId: { in: ids } }, context);

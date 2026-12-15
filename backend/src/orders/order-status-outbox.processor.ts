@@ -337,6 +337,8 @@ export class OrderStatusOutboxProcessor implements OnModuleInit, OnModuleDestroy
             orderStatusId: actualStatusId,
             orderStatus: actual.orderStatus?.name ?? change.toStatusName,
             orderStatusObservedAt: observedAt,
+            archiveMissingDays: 0,
+            archiveLastMissingAt: null,
             ...(previous?.orderStatusId !== actualStatusId
               ? { orderStatusEnteredAt: observedAt } : {}),
             lastSyncedAt: observedAt,
