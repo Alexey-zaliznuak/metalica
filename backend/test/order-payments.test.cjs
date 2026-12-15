@@ -214,6 +214,11 @@ test('lead links and BlueSales outbox survive concurrent opens, polling and unce
     assert.ok(opened.every(result => result.status === 'READY'));
     assert.equal(requests.length, 0, 'opening a link must leave time to choose a receipt address');
     const first = opened[0];
+    for (const invalid of ['bad@', '12345', '8 (abc) 123-45-67', '+70000000000']) {
+      await assert.rejects(service.checkout(first.token, invalid), { status: 400 });
+    }
+    assert.equal(requests.length, 0);
+    assert.equal((await service.details(first.token)).status, 'READY');
     await Promise.all([service, other, service].map(worker => worker.checkout(first.token, 'buyer@example.org')));
     assert.equal(requests.length, 1);
     const pre = requests[0];
@@ -232,7 +237,7 @@ test('lead links and BlueSales outbox survive concurrent opens, polling and unce
     assert.equal(pre.body.metadata.bs_customer_id, leadId);
     assert.equal(pre.path, '/v3/invoices');
     assert.equal(pre.body.payment_data.amount.value, '735.00');
-    assert.equal(pre.body.payment_data.receipt.customer.email, 'buyer@example.org');
+    assert.deepEqual(pre.body.payment_data.receipt.customer, { email: 'buyer@example.org' });
     assert.equal(pre.body.payment_data.receipt.items[0].vat_code, 7);
     assert.equal(pre.body.payment_data.receipt.items[0].payment_mode, 'partial_prepayment');
     const created = Date.parse(pre.body.expires_at) - 10800000;
@@ -313,6 +318,20 @@ test('lead links and BlueSales outbox survive concurrent opens, polling and unce
     assert.equal((await lead()).payments, field);
     assert.equal((await lead()).paymentsSyncAt, null);
 
+    for (const [kind, contact, phone] of [
+      ['pre', '+7 (999) 123-45-67', '79991234567'],
+      ['end', '8 999 123 45 67', '79991234567'],
+      ['full', '9991234567', '79991234567'],
+      ['pre', '+34 612 345 678', '34612345678'],
+    ]) {
+      const link = await service.open(kind, leadId, '755');
+      await service.checkout(link.token, contact);
+      const { body } = requests.at(-1);
+      assert.deepEqual((body.payment_data ?? body).receipt.customer, { phone });
+      const count = requests.length;
+      await service.checkout(link.token, 'another@example.org');
+      assert.equal(requests.length, count);
+    }
     process.env.YOOKASSA_SBP_TERMINAL_ID = 'sbp-shop';
     process.env.YOOKASSA_SBP_TERMINAL_SECRET = 'sbp-secret';
     const invoiceLink = await service.open('full', leadId, '1500');

@@ -3,6 +3,7 @@ import {
   NotFoundException, ServiceUnavailableException,
 } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
+import { isEmail, isPhoneNumber } from 'class-validator';
 import { OrderPaymentLink, PaymentAttempt, PaymentAttemptStatus, Prisma } from '@prisma/client';
 import { randomInt, randomUUID } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service';
@@ -31,6 +32,22 @@ const PROVIDER_STATUSES = {
   canceled: 'CANCELED',
 } as const;
 const LATEST_ATTEMPT = { attemptNumber: 'desc' } satisfies Prisma.PaymentAttemptOrderByWithRelationInput;
+
+function receiptCustomer(contact?: string) {
+  const value = contact?.trim();
+  if (!value) return { email: DEFAULT_RECEIPT_EMAIL };
+  if (isEmail(value)) return { email: value };
+
+  const compact = value.replace(/[\s()-]/g, '');
+  const phone = /^\d{10}$/.test(compact) ? '7' + compact
+    : /^8\d{10}$/.test(compact) ? '7' + compact.slice(1)
+    : compact.replace(/^\+/, '');
+  if (!/^(?:\+?7\d{10}|8\d{10}|\d{10}|\+[1-689]\d{7,14})$/.test(compact) ||
+      !isPhoneNumber('+' + phone)) {
+    throw new BadRequestException('Введите корректный email или телефон с кодом страны');
+  }
+  return { phone };
+}
 
 function parseKopecks(amount?: string): number {
   const parsed = /^(\d{1,6})(?:[.,](\d{1,2}))?$/.exec(amount ?? '');
@@ -113,8 +130,9 @@ export class PaymentsService {
     return publicDetails(link, link.attempts[0]?.status ?? 'READY');
   }
 
-  async checkout(token: string, email?: string) {
-    const attempt = await this.withOrderNumberRetry(() => this.prepareAttempt(token, email));
+  async checkout(token: string, contact?: string) {
+    const customer = receiptCustomer(contact);
+    const attempt = await this.withOrderNumberRetry(() => this.prepareAttempt(token, customer));
     if (attempt.status === 'CREATING') await this.createProviderPayment(attempt);
 
     const current = await this.prisma.paymentAttempt.findUniqueOrThrow({ where: { id: attempt.id } });
@@ -125,7 +143,7 @@ export class PaymentsService {
     };
   }
 
-  private async prepareAttempt(token: string, email?: string) {
+  private async prepareAttempt(token: string, customer: ReturnType<typeof receiptCustomer>) {
     return this.prisma.$transaction(async tx => {
       const [link] = await tx.$queryRaw<OrderPaymentLink[]>`
         SELECT * FROM "OrderPaymentLink" WHERE "token" = ${token}::uuid FOR UPDATE
@@ -159,7 +177,7 @@ export class PaymentsService {
       const payment = {
         amount, capture: true, description, metadata,
         receipt: {
-          customer: { email: email?.trim() || DEFAULT_RECEIPT_EMAIL },
+          customer,
           items: [{
             description: RECEIPT_ITEM_NAME, amount, quantity: 1, measure: 'piece',
             vat_code: VAT_5_PERCENT, payment_subject: 'commodity', payment_mode: settings.mode,

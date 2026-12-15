@@ -14,6 +14,13 @@ const publicClient = axios.create({ baseURL: '/api/payments' })
 
 type PaymentSession = PaymentDetails & { token: string }
 
+function validReceiptContact(value: string) {
+  const contact = value.trim()
+  if (!contact || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact)) return true
+  const phone = contact.replace(/[\s()-]/g, '')
+  return /^(?:\+?7\d{10}|8\d{10}|\d{10}|\+[1-689]\d{7,14})$/.test(phone)
+}
+
 export default function PaymentPage() {
   const { key } = useLocation()
   const { kind } = useParams()
@@ -38,7 +45,7 @@ function PaymentForm() {
   const returned = new URLSearchParams(search).get('returned') === '1'
   const [payment, setPayment] = useState<PaymentSession | null>(null)
   const [sendReceipt, setSendReceipt] = useState(false)
-  const [email, setEmail] = useState('')
+  const [contact, setContact] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [checkoutError, setCheckoutError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -84,6 +91,7 @@ function PaymentForm() {
   async function proceed(event: FormEvent) {
     event.preventDefault()
     if (checkoutInFlight.current || !payment) return
+    const receipt = canStart && sendReceipt ? contact.trim() : ''
     checkoutInFlight.current = true
     setSubmitting(true)
     setCheckoutError(null)
@@ -91,7 +99,7 @@ function PaymentForm() {
       const { data } = await publicClient.post<{ confirmationUrl: string | null; status: PaymentStatus }>(
         '/checkout', {
           token: payment.token,
-          ...(canStart && sendReceipt && email.trim() ? { email: email.trim() } : {}),
+          ...(receipt && { [receipt.includes('@') ? 'email' : 'phone']: receipt }),
         },
       )
       if (data.confirmationUrl) {
@@ -153,19 +161,21 @@ function PaymentForm() {
                       onChange={event => setSendReceipt(event.target.checked)}
                       disabled={submitting}
                     />
-                    Получить чек на email
+                    Получить чек на email или телефон
                   </label>
                   {sendReceipt && (
                     <input
-                      className={styles.email}
-                      placeholder="Введите email"
-                      type="email"
-                      name="email"
-                      autoComplete="email"
+                      className={styles.contact}
+                      placeholder="Введите email или телефон"
+                      type="text"
+                      name="receiptContact"
+                      autoCapitalize="none"
+                      spellCheck={false}
                       maxLength={254}
-                      aria-label="Email для чека"
-                      value={email}
-                      onChange={event => setEmail(event.target.value)}
+                      aria-label="Email или телефон для чека"
+                      value={contact}
+                      ref={input => input?.setCustomValidity(validReceiptContact(contact) ? '' : 'Введите корректный email или телефон')}
+                      onChange={event => setContact(event.target.value)}
                       disabled={submitting}
                     />
                   )}
