@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { BRAND } from '../theme'
 
-const BASE_TITLE = 'Металлити — заказы и правки'
+const BASE_TITLE = document.title
 const ICON_LINK_ID = 'app-favicon'
 
 function ensureIconLink(): HTMLLinkElement {

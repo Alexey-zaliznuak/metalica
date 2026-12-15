@@ -358,7 +358,7 @@ export default function AppLayout({
                 Металлити
               </Typography>
               <Typography sx={{ fontSize: 10, opacity: 0.8, display: { xs: 'none', sm: 'block' } }}>
-                заказы и правки
+                картины на металле
               </Typography>
             </Box>
           </Stack>
@@ -450,7 +450,7 @@ export default function AppLayout({
             <Box>
               <Typography sx={{ fontWeight: 800 }}>Металлити</Typography>
               <Typography variant="caption" color="text.secondary">
-                заказы и правки
+                картины на металле
               </Typography>
             </Box>
           </Stack>
