@@ -1,0 +1,126 @@
+.page {
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: clamp(20px, 6.5svh, 64px) 0;
+  background: #f5f6fa;
+  color: #000;
+  text-align: center;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.card {
+  max-width: 500px;
+  margin: 0 auto;
+  background: #fff;
+  border-radius: 16px;
+  box-shadow: 0 8px 26px rgb(22 30 48 / 7%);
+}
+
+.header {
+  display: grid;
+  place-items: center;
+  padding: 41px 0 46px;
+  border-bottom: 1px solid #eee;
+}
+
+.form {
+  padding: 28px 5.45% 28px;
+}
+
+.heading {
+  margin: 0;
+  font: inherit;
+  color: #767676;
+  overflow-wrap: anywhere;
+}
+
+.amount {
+  margin: 11px 0 14px;
+  font-size: clamp(32px, 10vw, 38px);
+  font-weight: 700;
+  line-height: 46px;
+}
+
+.form :global(.MuiAlert-root) {
+  margin: 12px 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.receipt {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  margin: -6px 0;
+  cursor: pointer;
+}
+
+.receipt input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  cursor: inherit;
+  accent-color: #206bce;
+}
+
+.email {
+  display: block;
+  width: 100%;
+  margin-top: 10px;
+  padding: 14px 15px;
+  font: inherit;
+  font-size: 16px;
+  border: 1px solid #ccc;
+  border-radius: 10px;
+}
+
+.pay {
+  width: 100%;
+  min-height: 53px;
+  margin-top: 14px;
+  padding: 12px;
+  border: 0;
+  border-radius: 10px;
+  background: #216bce;
+  color: white;
+  font: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pay span {
+  margin-right: 5px;
+}
+
+.pay:hover {
+  background: #185db8;
+}
+
+.pay:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
+.form :focus-visible {
+  outline: 2px solid #185db8;
+  outline-offset: 3px;
+}
+
+.note {
+  margin: 14px 0 0;
+  font-size: 13px;
+  line-height: 17px;
+  color: #555;
+}
+
+.seller {
+  padding: 17px 12px;
+  border-top: 1px solid #eee;
+  color: #666;
+  font-size: 12px;
+  line-height: 15px;
+}

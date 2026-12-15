@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useLocation, useParams } from 'react-router-dom'
 import axios from 'axios'
-import { Alert, Box, Button, Checkbox, Container, FormControlLabel, Paper, Skeleton, Stack, TextField, Typography } from '@mui/material'
+import { Alert, Button, Skeleton } from '@mui/material'
+import yooKassaLogo from '../payments/yookassa.svg'
+import styles from './PaymentPage.module.css'
 import { describeApiError } from '../api/errors'
 import {
   canReplacePayment, formatPaymentAmount, PAYMENT_LABELS, PAYMENT_STATUS_LABELS,
@@ -111,17 +113,23 @@ function PaymentForm() {
   const showStatus = payment && (returned || payment.status !== 'READY')
   const showAction = payment && (canStart || canContinue)
 
+  const formattedAmount = payment && formatPaymentAmount(payment.amountKopecks)
+
   return (
-    <Container component="main" maxWidth="xs" sx={{ py: { xs: 4, sm: 8 } }}>
-      <Paper variant="outlined" sx={{ p: { xs: 3, sm: 4 }, borderRadius: 2 }}>
-        <Stack component="form" onSubmit={(event) => void proceed(event)} spacing={3}>
-          <Typography component="h1" variant="h5">{payment ? PAYMENT_LABELS[payment.kind] : 'Оплата заказа'}</Typography>
+    <main className={styles.page}>
+      <article className={styles.card}>
+        <header className={styles.header}>
+          <img src={yooKassaLogo} alt="ЮKassa" width="68" height="16" />
+        </header>
+        <form className={styles.form} onSubmit={proceed}>
+          <h1 className={styles.heading}>
+            Оплата заказа{payment?.orderNumber && ` №${payment.orderNumber}`}
+          </h1>
           {payment ? (
-            <Box>
-              {payment.orderNumber && <Typography variant="body2" color="text.secondary">Заказ №{payment.orderNumber}</Typography>}
-              <Typography component="p" variant="h4" sx={{ mt: 1 }}>{formatPaymentAmount(payment.amountKopecks)}</Typography>
-            </Box>
-          ) : !error && <Skeleton height={64} />}
+            <p className={styles.amount} title={PAYMENT_LABELS[payment.kind]}>
+              {formattedAmount}
+            </p>
+          ) : !error && <Skeleton width="45%" height={64} sx={{ mx: 'auto' }} />}
           {showStatus && (
             <Alert severity={payment.status === 'SUCCEEDED' ? 'success' : 'info'} role="status">
               {PAYMENT_STATUS_LABELS[payment.status]}
@@ -136,41 +144,49 @@ function PaymentForm() {
           {showAction && (
             <>
               {canStart && (
-                <Stack alignItems="center">
-                  <FormControlLabel
-                    sx={{ mx: 0 }}
-                    control={
-                      <Checkbox
-                        size="small"
-                        checked={sendReceipt}
-                        onChange={event => setSendReceipt(event.target.checked)}
-                        disabled={submitting}
-                      />
-                    }
-                    label="Получить чек на email"
-                  />
+                <>
+                  <label className={styles.receipt}>
+                    <input
+                      type="checkbox"
+                      checked={sendReceipt}
+                      onChange={event => setSendReceipt(event.target.checked)}
+                      disabled={submitting}
+                    />
+                    Получить чек на email
+                  </label>
                   {sendReceipt && (
-                    <TextField
-                      fullWidth
+                    <input
+                      className={styles.email}
                       placeholder="Введите email"
                       type="email"
                       name="email"
                       autoComplete="email"
-                      inputProps={{ maxLength: 254, 'aria-label': 'Email для чека' }}
+                      maxLength={254}
+                      aria-label="Email для чека"
                       value={email}
                       onChange={event => setEmail(event.target.value)}
                       disabled={submitting}
                     />
                   )}
-                </Stack>
+                </>
               )}
-              <Button type="submit" variant="contained" size="large" disabled={submitting}>
-                {submitting ? 'Готовим платёж…' : canContinue ? 'Продолжить оплату' : 'Перейти к оплате'}
-              </Button>
+              <button type="submit" className={styles.pay} disabled={submitting}>
+                <span aria-hidden="true">🔒</span>
+                {submitting ? 'Готовим платёж…' : canContinue ? 'Продолжить оплату' : `Оплатить ${formattedAmount}`}
+              </button>
             </>
           )}
-        </Stack>
-      </Paper>
-    </Container>
+          <p className={styles.note}>
+            {window.location.protocol === 'https:' && <>Соединение защищено SSL<br /></>}
+            Платёж обрабатывается через ЮKassa
+          </p>
+        </form>
+        <footer className={styles.seller}>
+          <div>ИП Иванец Демьян Николаевич</div>
+          <div>ИНН 773007462772</div>
+          <div>ОГРНИП 316774600266272</div>
+        </footer>
+      </article>
+    </main>
   )
 }

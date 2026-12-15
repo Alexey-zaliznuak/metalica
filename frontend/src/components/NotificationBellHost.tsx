@@ -1,4 +1,5 @@
 import NotificationBell from './NotificationBell'
+import { useMatch } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 
 /**
@@ -7,6 +8,7 @@ import { useAuth } from '../auth/AuthContext'
  */
 export default function NotificationBellHost() {
   const { token } = useAuth()
-  if (!token) return null
+  const paymentPage = useMatch('/payments/*')
+  if (!token || paymentPage) return null
   return <NotificationBell />
 }
