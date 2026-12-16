@@ -20,6 +20,8 @@ import AssignmentJournalPage from './pages/AssignmentJournalPage'
 import ChatsPage from './pages/ChatsPage'
 import ChatThreadPage from './pages/ChatThreadPage'
 import OrderStatusesPage from './pages/OrderStatusesPage'
+import OrderLookupPage from './pages/OrderLookupPage'
+import SketchTemplatesPage from './pages/SketchTemplatesPage'
 import NotificationsPage from './pages/NotificationsPage'
 import NotificationBellHost from './components/NotificationBellHost'
 import { NotificationsProvider } from './notifications/NotificationsContext'
@@ -154,6 +156,16 @@ function App() {
               }
             />
             <Route
+              path="/dictionary/sketches"
+              element={
+                <ProtectedRoute requireAdmin>
+                  <AppLayout>
+                    <SketchTemplatesPage />
+                  </AppLayout>
+                </ProtectedRoute>
+              }
+            />
+            <Route
               path="/dictionary/statuses"
               element={
                 <ProtectedRoute requireAdmin>
@@ -167,14 +179,19 @@ function App() {
               path="/dictionary"
               element={<Navigate to="/dictionary/statuses" replace />}
             />
-            {/* Старые адреса статусов: и отдельная страница, и /dictionary/orders. */}
             <Route
               path="/order-statuses"
               element={<Navigate to="/dictionary/statuses" replace />}
             />
             <Route
               path="/dictionary/orders"
-              element={<Navigate to="/dictionary/statuses" replace />}
+              element={
+                <ProtectedRoute requireAdmin>
+                  <AppLayout>
+                    <OrderLookupPage />
+                  </AppLayout>
+                </ProtectedRoute>
+              }
             />
             <Route path="*" element={<Navigate to="/orders" replace />} />
           </Routes>

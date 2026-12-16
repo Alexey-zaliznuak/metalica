@@ -130,6 +130,53 @@ export class PaymentsService {
     return publicDetails(link, link.attempts[0]?.status ?? 'READY');
   }
 
+  private orderNumber(input: string) {
+    if (!/^[1-9]\d{7}$/.test(input)) throw new BadRequestException('Введите восьмизначный номер заказа');
+    return Number(input);
+  }
+
+  async findOrder(number: string) {
+    const clientFields = { fullName: true, name: true, bsCustomerId: true } as const;
+    const link = await this.prisma.orderPaymentLink.findUnique({
+      where: { yooKassaOrderNumber: this.orderNumber(number) },
+      select: {
+        bsOrderId: true, bsCustomerId: true, createdAt: true, kind: true, amountKopecks: true,
+        lead: { select: clientFields },
+        attempts: { orderBy: LATEST_ATTEMPT, take: 1, select: { status: true, paidAt: true } },
+      },
+    });
+    if (!link) throw new NotFoundException('Заказ ЮКассы не найден');
+    // У старых ссылок получатель определялся по заказу BlueSales.
+    const legacy = !link.lead && link.bsOrderId ? await this.prisma.bluesalesOrderInfo.findUnique({
+      where: { bsOrderId: link.bsOrderId },
+      select: { bsCustomerId: true, order: { select: { lead: { select: clientFields } } } },
+    }) : null;
+    const client = link.lead ?? legacy?.order.lead;
+    const attempt = link.attempts[0];
+    return {
+      orderNumber: number, kind: link.kind, amountKopecks: link.amountKopecks, createdAt: link.createdAt,
+      clientName: client?.fullName || client?.name || null,
+      bsCustomerId: link.bsCustomerId ?? client?.bsCustomerId ?? legacy?.bsCustomerId ?? null,
+      status: attempt?.status ?? 'READY', paidAt: attempt?.paidAt ?? null,
+    };
+  }
+
+  async refreshOrder(number: string) {
+    const attempt = await this.prisma.paymentAttempt.findFirst({
+      where: { link: { yooKassaOrderNumber: this.orderNumber(number) } }, orderBy: LATEST_ATTEMPT,
+    });
+    // Ручная проверка не создаёт платёж и не повторяет checkout.
+    const checked = !!attempt && POLLED_STATUSES.includes(attempt.status);
+    if (checked) {
+      try {
+        await this.checkProviderStatus(attempt);
+      } catch {
+        throw new BadGatewayException('Не удалось подтвердить статус в ЮКассе. Попробуйте позже.');
+      }
+    }
+    return { order: await this.findOrder(number), checked };
+  }
+
   async checkout(token: string, contact?: string) {
     const customer = receiptCustomer(contact);
     const attempt = await this.withOrderNumberRetry(() => this.prepareAttempt(token, customer));
@@ -388,14 +435,20 @@ export class PaymentsService {
     });
     if (!lease.count) return;
     try {
-      if (attempt.invoiceId) {
-        await this.saveInvoice(attempt, await this.yooKassa.getInvoice(attempt.shopId, attempt.invoiceId));
-      } else if (attempt.yooKassaId) {
-        await this.saveStatus(attempt, await this.yooKassa.get(attempt.shopId, attempt.yooKassaId));
-      }
+      await this.checkProviderStatus(attempt);
     } catch (error) {
       const message = error instanceof YooKassaError ? error.message : 'не удалось сохранить статус';
       this.logger.warn(`Платёж ${attempt.id}: ${message}`);
+    }
+  }
+
+  private async checkProviderStatus(attempt: PaymentAttempt) {
+    if (attempt.invoiceId) {
+      await this.saveInvoice(attempt, await this.yooKassa.getInvoice(attempt.shopId, attempt.invoiceId));
+    } else if (attempt.yooKassaId) {
+      await this.saveStatus(attempt, await this.yooKassa.get(attempt.shopId, attempt.yooKassaId));
+    } else {
+      throw new YooKassaError();
     }
   }
 }

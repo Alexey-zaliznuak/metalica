@@ -198,7 +198,7 @@ test('lead links and BlueSales outbox survive concurrent opens, polling and unce
     await Promise.all([service.pollPayments(), other.pollPayments()]);
   };
   const lead = () => prisma.lead.findUniqueOrThrow({ where: { bsCustomerId } });
-  await prisma.lead.create({ data: { bsCustomerId } });
+  await prisma.lead.create({ data: { bsCustomerId, fullName: 'Клиент тестовой оплаты' } });
   try {
     for (const invalid of ['0.99', '700001', '1.009', '-1', '1e3']) {
       await assert.rejects(service.open('pre', leadId, invalid), { status: 400 });
@@ -214,6 +214,15 @@ test('lead links and BlueSales outbox survive concurrent opens, polling and unce
     assert.ok(opened.every(result => result.status === 'READY'));
     assert.equal(requests.length, 0, 'opening a link must leave time to choose a receipt address');
     const first = opened[0];
+    await assert.rejects(service.findOrder('invalid'), { status: 400 });
+    const ready = await service.refreshOrder(first.orderNumber);
+    assert.equal(ready.checked, false);
+    assert.equal(ready.order.clientName, 'Клиент тестовой оплаты');
+    assert.equal(ready.order.bsCustomerId, bsCustomerId);
+    assert.equal(ready.order.status, 'READY');
+    assert.equal(ready.order.amountKopecks, 73500);
+    assert.ok(!('token' in ready.order) && !('attempts' in ready.order));
+    assert.equal(requests.length, 0);
     for (const invalid of ['bad@', '12345', '8 (abc) 123-45-67', '+70000000000']) {
       await assert.rejects(service.checkout(first.token, invalid), { status: 400 });
     }
@@ -251,6 +260,12 @@ test('lead links and BlueSales outbox survive concurrent opens, polling and unce
       amount: pre.body.payment_data.amount, metadata: pre.body.payment_data.metadata,
       captured_at: '2026-12-13T21:30:45.000Z',
     });
+    assert.equal((await service.findOrder(number)).status, 'PENDING');
+    const refreshed = await service.refreshOrder(number);
+    assert.equal(refreshed.checked, true);
+    assert.equal(refreshed.order.status, 'SUCCEEDED');
+    assert.equal(refreshed.order.paidAt.toISOString(), '2026-12-13T21:30:45.000Z');
+    assert.equal((await service.refreshOrder(number)).checked, false);
     await tick(pre.key);
     await tick(pre.key);
     assert.equal((await service.details(first.token)).status, 'SUCCEEDED');
@@ -288,6 +303,12 @@ test('lead links and BlueSales outbox survive concurrent opens, polling and unce
     await tick(failed.key);
     assert.deepEqual(requests.at(-1), failed);
     assert.equal((await service.checkout(balance.token)).confirmationUrl, 'https://yookassa.ru/sbp');
+    const pending = [...records.values()].find(record => record.metadata.payment_attempt === failed.key);
+    const savedAmount = pending.amount;
+    pending.amount = { currency: 'RUB', value: '1.00' };
+    await assert.rejects(service.refreshOrder(balance.orderNumber), { status: 502 });
+    assert.equal((await service.findOrder(balance.orderNumber)).status, 'PENDING');
+    pending.amount = savedAmount;
     const full = await service.open('full', leadId, '725.15');
     await service.checkout(full.token, ' client@example.org ');
     assert.equal(requests.at(-1).body.receipt.customer.email, 'client@example.org');
@@ -307,7 +328,7 @@ test('lead links and BlueSales outbox survive concurrent opens, polling and unce
       p.captured_at = '2026-12-14T01:00:00Z';
     }
     await prisma.paymentAttempt.updateMany({ where: { link: { bsCustomerId }, status: 'PENDING' }, data: { nextCheckAt: new Date(0) } });
-    await Promise.all([service.pollPayments(), other.pollPayments()]);
+    await Promise.all([service.pollPayments(), other.pollPayments(), service.refreshOrder(full.orderNumber)]);
     assert.equal((await lead()).payments.split('\n').length, 5);
     await Promise.all([outbox.syncPayments(), new LeadPaymentsService(prisma, api).syncPayments()]);
     assert.equal(writes, 2);
@@ -352,6 +373,7 @@ test('lead links and BlueSales outbox survive concurrent opens, polling and unce
     assert.equal(requests.at(-1).body.payment_data.receipt.customer.email, 'new@example.org');
     assert.notEqual(requests.at(-1).key, last.key);
     assert.equal(requests.at(-1).body.metadata.order_id, last.body.metadata.order_id);
+    assert.equal((await service.findOrder(invoiceLink.orderNumber)).status, 'PENDING');
     assert.equal((await lead()).payments, field);
     sbpOnly = false;
     const blocked = await service.open('end', leadId, '320');

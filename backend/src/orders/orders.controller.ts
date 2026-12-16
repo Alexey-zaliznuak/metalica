@@ -13,6 +13,8 @@ import {
 } from '@nestjs/common';
 import { Role } from '@prisma/client';
 import { OrdersService } from './orders.service';
+import { SketchSendService } from './sketch-send.service';
+import { SendSketchDto, SketchTemplateDto } from './dto/send-sketch.dto';
 import { UpdateOrderDto } from './dto/update-order.dto';
 import { UpdateOrderStatusDto } from './dto/update-order-status.dto';
 import { UpdateOrderCommentDto } from './dto/update-order-comment.dto';
@@ -28,7 +30,37 @@ import { UpdateAttachmentPhotoSizeDto } from '../storage/dto/update-attachment-p
 @UseGuards(JwtAuthGuard)
 @Controller('orders')
 export class OrdersController {
-  constructor(private orders: OrdersService) {}
+  constructor(private orders: OrdersService, private sketches: SketchSendService) {}
+
+  @Get('sketch-templates')
+  @UseGuards(RolesGuard)
+  @Roles(Role.ADMIN)
+  sketchTemplates() {
+    return this.sketches.templates();
+  }
+
+  @Patch('sketch-templates/:id')
+  @UseGuards(RolesGuard)
+  @Roles(Role.ADMIN)
+  updateSketchTemplate(@Param('id', ParseIntPipe) id: number, @Body() dto: SketchTemplateDto) {
+    return this.sketches.saveTemplate(id, dto);
+  }
+
+  @Get(':id/attachments/:attachmentId/sketch')
+  @Header('Cache-Control', 'no-store')
+  previewSketch(@Param('id', ParseIntPipe) id: number, @Param('attachmentId', ParseIntPipe) attachmentId: number) {
+    return this.sketches.preview(id, attachmentId);
+  }
+
+  @Post(':id/attachments/:attachmentId/sketch')
+  sendSketch(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('attachmentId', ParseIntPipe) attachmentId: number,
+    @Body() dto: SendSketchDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.sketches.send(id, attachmentId, dto, user);
+  }
 
   @Get()
   findAll(

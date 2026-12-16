@@ -1139,7 +1139,10 @@ export class OrdersService {
       }));
   }
 
-  async updateOrderStatus(id: number, statusId: number, actor?: AuthUser, expectedStatusId?: number) {
+  async updateOrderStatus(
+    id: number, statusId: number, actor?: AuthUser,
+    guard?: { expectedStatusId: number | null; lifecycle?: boolean },
+  ) {
     const [order, targetStatus] = await Promise.all([
       this.prisma.order.findUnique({
         where: { id },
@@ -1192,8 +1195,11 @@ export class OrdersService {
       }
 
       const prevStatusId = current.bluesalesInfo.orderStatusId;
-      if (expectedStatusId !== undefined && prevStatusId !== expectedStatusId) return;
-      if (expectedStatusId !== undefined && !lifecycleEligible(prevStatusId, current.bluesalesInfo.rawPayload, new Date(), true)) return;
+      if (guard && prevStatusId !== guard.expectedStatusId) {
+        if (guard.lifecycle) return;
+        throw new ConflictException('Статус заказа уже изменился');
+      }
+      if (guard?.lifecycle && !lifecycleEligible(prevStatusId, current.bluesalesInfo.rawPayload, new Date(), true)) return;
       const prevStatusName = current.bluesalesInfo.orderStatus;
       if (prevStatusId === statusId) return;
 
@@ -1258,7 +1264,8 @@ export class OrdersService {
     });
 
     if (statusChanged) {
-      if (expectedStatusId !== undefined) {
+      if (guard?.lifecycle) {
+        const { expectedStatusId } = guard;
         this.logger.log(`Lifecycle ${JSON.stringify({ event: 'auto_complete', orderId: id, orderNumber: order.orderNumber, fromStatusId: expectedStatusId, toStatusId: statusId, toStatus: targetStatus.name, bluesalesSync: 'queued' })}`);
       }
       void this.notifications

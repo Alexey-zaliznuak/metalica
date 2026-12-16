@@ -1,4 +1,8 @@
-import { BadRequestException, Body, Controller, Header, HttpCode, Post } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Header, HttpCode, Param, Post, UseGuards } from '@nestjs/common';
+import { Role } from '@prisma/client';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { Roles } from '../auth/roles.decorator';
+import { RolesGuard } from '../auth/roles.guard';
 import { Transform } from 'class-transformer';
 import { IsEmail, IsOptional, IsUUID, MaxLength, Matches } from 'class-validator';
 import { PaymentsService } from './payments.service';
@@ -31,6 +35,26 @@ class CheckoutDto extends PaymentTokenDto {
   @Matches(/^\+?[\d\s()-]+$/, { message: 'Введите корректный телефон' })
   @MaxLength(40)
   phone?: string;
+}
+
+@Controller('payments/orders')
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(Role.ADMIN)
+export class PaymentOrdersController {
+  constructor(private readonly payments: PaymentsService) {}
+
+  @Get(':number')
+  @Header('Cache-Control', 'no-store')
+  find(@Param('number') number: string) {
+    return this.payments.findOrder(number);
+  }
+
+  @Post(':number/refresh')
+  @Header('Cache-Control', 'no-store')
+  @HttpCode(200)
+  refresh(@Param('number') number: string) {
+    return this.payments.refreshOrder(number);
+  }
 }
 
 @Controller('payments')

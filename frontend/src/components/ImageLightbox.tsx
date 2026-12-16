@@ -3,6 +3,7 @@ import CloseIcon from '@mui/icons-material/Close'
 import DownloadIcon from '@mui/icons-material/Download'
 import ImageIcon from '@mui/icons-material/Image'
 import LinkIcon from '@mui/icons-material/Link'
+import SendIcon from '@mui/icons-material/Send'
 import { Box, Button, CircularProgress, IconButton, Tooltip, Typography } from '@mui/material'
 import { formatBytes } from '../api/errors'
 import AttachmentSizeBadge from './AttachmentSizeBadge'
@@ -32,6 +33,7 @@ interface ImageAttachmentPreviewProps {
   lightControls?: boolean
   fullWidth?: boolean
   onPhotoSizeChange?: (size: PhotoSize) => Promise<void>
+  onSend?: () => void
 }
 
 function isHeicImage(filename: string): boolean {
@@ -132,6 +134,7 @@ export function ImageAttachmentPreview({
   lightControls = false,
   fullWidth = false,
   onPhotoSizeChange,
+  onSend,
 }: ImageAttachmentPreviewProps) {
   const [downloading, setDownloading] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -262,7 +265,7 @@ export function ImageAttachmentPreview({
           minWidth: 0,
           height: 28,
           borderTop: 0,
-          borderRadius: onPhotoSizeChange ? 0 : '0 0 4px 4px',
+          borderRadius: onPhotoSizeChange || onSend ? 0 : '0 0 4px 4px',
           fontSize: 11,
           lineHeight: 1,
           textTransform: 'none',
@@ -280,6 +283,21 @@ export function ImageAttachmentPreview({
       >
         {copied ? 'Скопировано' : 'Копировать'}
       </Button>
+      {onSend && (
+        <Button
+          fullWidth size="small" variant="outlined" startIcon={<SendIcon />} onClick={onSend}
+          sx={{
+            height: 32, borderTop: 0, borderRadius: onPhotoSizeChange ? 0 : '0 0 4px 4px',
+            fontSize: 11, textTransform: 'none',
+            ...(lightControls && {
+              color: '#fff', borderColor: 'rgba(255,255,255,0.72)',
+              '&:hover': { borderColor: '#fff', bgcolor: 'rgba(255,255,255,0.12)' },
+            }),
+          }}
+        >
+          Отправить
+        </Button>
+      )}
       {onPhotoSizeChange && <PhotoSizeSelector value={image.photoSize} onChange={onPhotoSizeChange} lightControls={lightControls} fullWidth={fullWidth} />}
     </Box>
   )

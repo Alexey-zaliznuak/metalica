@@ -208,6 +208,7 @@ model Order {
   source                OrderSource         @default(MANUAL)
   messages              Message[]
   pinnedSketches        OrderPinnedSketch[]
+  sketchSendCounters    OrderSketchSendCounter[]
   printPhotos           Attachment[]        @relation("OrderPrintPhoto")
   productionFiles       ProductionFile[]
   revisions             Revision[]
@@ -459,11 +460,30 @@ model BluesalesSalesChannel {
   updatedAt        DateTime @updatedAt
 }
 
+model OrderSketchSendCounter {
+  order          Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderId        Int
+  sourceStatusId Int       // 0 для заказа без статуса
+  sentCount      Int       @default(0)
+  revision       Int       @default(0)
+  sendingSince   DateTime?
+
+  @@id([orderId, sourceStatusId])
+}
+
+model SketchSendTemplate {
+  sourceStatus   BluesalesOrderStatus @relation(fields: [sourceStatusId], references: [bsOrderStatusId], onDelete: Cascade)
+  sourceStatusId Int @id
+  messages       String[]
+  targetStatusId Int?
+}
+
 // Накопительный справочник статусов заказов BlueSales: сопоставление ID статуса -> имя.
 // Пополняется при каждом чтении статусов из встреченных в заказах значений, поэтому
 // статус остаётся доступным для установки, даже когда сейчас 0 заказов в этом статусе.
 // Без FK на BluesalesOrderInfo — это денормализованный lookup.
 model BluesalesOrderStatus {
+  sketchSendTemplate SketchSendTemplate?
   // id статуса заказа в BlueSales (order.orderStatus.id)
   bsOrderStatusId   Int      @id
   name              String

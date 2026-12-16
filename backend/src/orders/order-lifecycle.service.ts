@@ -81,7 +81,9 @@ export class OrderLifecycleService {
       if (completion) {
         const info = await this.prisma.bluesalesOrderInfo.findUnique({ where: { orderId: tag.orderId } });
         if (!info || !lifecycleEligible(info.orderStatusId, info.rawPayload, new Date(), true)) continue;
-        await this.orders.updateOrderStatus(tag.orderId, LIFECYCLE_STATUSES.delivered, undefined, info.orderStatusId!);
+        await this.orders.updateOrderStatus(tag.orderId, LIFECYCLE_STATUSES.delivered, undefined, {
+          expectedStatusId: info.orderStatusId, lifecycle: true,
+        });
         const current = await this.prisma.bluesalesOrderInfo.findUnique({ where: { orderId: tag.orderId } });
         if (current?.orderStatusId === LIFECYCLE_STATUSES.delivered) await this.prisma.orderSystemTag.updateMany({ where: { id: tag.id, completedAt: null }, data: { completedAt: new Date() } });
       } else await this.deleteBatch(tag.id, tag.orderId);

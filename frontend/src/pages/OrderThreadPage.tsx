@@ -25,6 +25,7 @@ import {
   Link,
   MenuItem,
   Paper,
+  Snackbar,
   Stack,
   TextField,
   ToggleButton,
@@ -63,6 +64,7 @@ import {
   logApiError,
 } from '../api/errors'
 import AttachmentSizeBadge from '../components/AttachmentSizeBadge'
+import SketchSendDialog from '../components/SketchSendDialog'
 import ProductionDownloadButton from '../components/ProductionDownloadButton'
 import DngAttachmentPreview, {
   isDngAttachment,
@@ -228,6 +230,7 @@ function MessageBubble({
   updatingPinnedSketch,
   onTogglePinnedSketch,
   onPhotoSizeChange,
+  onSendPhoto,
 }: {
   message: Message
   ownSide: boolean
@@ -236,6 +239,7 @@ function MessageBubble({
   isPinned: boolean
   updatingPinnedSketch: boolean
   onTogglePinnedSketch: () => void
+  onSendPhoto?: (photo: Attachment) => void
   onPhotoSizeChange: (messageId: number, attachmentId: number, size: PhotoSize) => Promise<void>
 }) {
   const isRequest = message.kind === 'REVISION_REQUEST'
@@ -413,6 +417,7 @@ function MessageBubble({
                     <Box key={att.id} sx={{ maxWidth: '100%', minWidth: 0 }}>
                       <ImageAttachmentPreview
                         image={att}
+                        onSend={onSendPhoto && (() => onSendPhoto(att))}
                         onPhotoSizeChange={(size) => onPhotoSizeChange(message.id, att.id, size)}
                         lightControls={ownSide && !isRequest && !isAnswer}
                         onOpen={() =>
@@ -1541,6 +1546,9 @@ export default function OrderThreadPage() {
   const [sendError, setSendError] = useState<string | null>(null)
   const [dragOver, setDragOver] = useState(false)
   const [lightbox, setLightbox] = useState<LightboxImage | null>(null)
+  const [sendPhoto, setSendPhoto] = useState<Attachment | null>(null)
+  const [photoResult, setPhotoResult] = useState<{ warning: string | null } | null>(null)
+  useEffect(() => { setSendPhoto(null); setPhotoResult(null) }, [orderId])
   const [updatingPinnedSketch, setUpdatingPinnedSketch] = useState(false)
   const [jumpingToSketchId, setJumpingToSketchId] = useState<number | null>(null)
   const [sketchError, setSketchError] = useState<string | null>(null)
@@ -2560,6 +2568,7 @@ export default function OrderThreadPage() {
                 ownSide={isOwnSide(item.message.author.id, user?.id)}
                 onOpenImage={setLightbox}
                 onPhotoSizeChange={handlePhotoSizeChange}
+                onSendPhoto={order.source === 'BLUESALES' ? setSendPhoto : undefined}
                 resolvedSeconds={resolutionByRequestId.get(item.message.id) ?? null}
                 isPinned={(order.pinnedSketches ?? []).some((pin) => pin.messageId === item.message.id)}
                 updatingPinnedSketch={updatingPinnedSketch}
@@ -3029,6 +3038,27 @@ export default function OrderThreadPage() {
           </Button>
         </DialogActions>
       </Dialog>
+
+      {sendPhoto && (
+        <SketchSendDialog
+          order={order} photo={sendPhoto} statuses={orderStatusOptions}
+          onClose={() => setSendPhoto(null)}
+          onSent={(result) => {
+            setSendPhoto(null)
+            setPhotoResult(result)
+            void refreshOrderMeta()
+          }}
+        />
+      )}
+      <Snackbar
+        open={!!photoResult} autoHideDuration={photoResult?.warning ? null : 4000}
+        anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
+        onClose={() => setPhotoResult(null)}
+      >
+        <Alert severity={photoResult?.warning ? 'warning' : 'success'} onClose={() => setPhotoResult(null)}>
+          {photoResult?.warning || 'Фото и сообщение отправлены в BlueSales'}
+        </Alert>
+      </Snackbar>
 
       {/* Lightbox */}
       {lightbox && (
