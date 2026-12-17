@@ -23,18 +23,16 @@ function validReceiptContact(value: string) {
 
 export default function PaymentPage() {
   const { key } = useLocation()
-  const { kind } = useParams()
   const [restores, setRestores] = useState(0)
 
   useEffect(() => {
-    if (!kind) return
     // Back/forward cache restores a live form without remounting React.
     const onShow = (event: PageTransitionEvent) => {
       if (event.persisted) setRestores(count => count + 1)
     }
     window.addEventListener('pageshow', onShow)
     return () => window.removeEventListener('pageshow', onShow)
-  }, [kind])
+  }, [])
 
   return <PaymentForm key={key + ':' + restores} />
 }
@@ -55,9 +53,11 @@ function PaymentForm() {
   const opening = useRef<Promise<PaymentSession> | null>(null)
 
   useEffect(() => {
+    if (submitting) return
     const request = new AbortController()
     let timer: number | undefined
     async function load() {
+      if (checkoutInFlight.current) return
       try {
         const token = visitToken.current
         let data: PaymentSession
@@ -70,7 +70,7 @@ function PaymentForm() {
             .then(response => response.data)
           data = await opening.current
         }
-        if (request.signal.aborted) return
+        if (request.signal.aborted || checkoutInFlight.current) return
         visitToken.current = data.token
         setPayment(data)
         setError(null)
@@ -78,7 +78,7 @@ function PaymentForm() {
           timer = window.setTimeout(load, 5000)
         }
       } catch (err) {
-        if (request.signal.aborted) return
+        if (request.signal.aborted || checkoutInFlight.current) return
         opening.current = null
         setError(describeApiError(err, 'Не удалось проверить статус оплаты'))
       }
@@ -86,7 +86,7 @@ function PaymentForm() {
     if (visitToken.current || kind) void load()
     else setError('Ссылка на оплату недействительна')
     return () => { request.abort(); window.clearTimeout(timer) }
-  }, [refresh, kind, leadId, amount])
+  }, [refresh, kind, leadId, amount, submitting])
 
   async function proceed(event: FormEvent) {
     event.preventDefault()
@@ -94,6 +94,7 @@ function PaymentForm() {
     const receipt = canStart && sendReceipt ? contact.trim() : ''
     checkoutInFlight.current = true
     setSubmitting(true)
+    setError(null)
     setCheckoutError(null)
     try {
       const { data } = await publicClient.post<{ confirmationUrl: string | null; status: PaymentStatus }>(
@@ -103,17 +104,16 @@ function PaymentForm() {
         },
       )
       if (data.confirmationUrl) {
+        // Keep polling paused until navigation finishes.
         window.location.assign(data.confirmationUrl)
         return
       }
       setPayment((current) => current && { ...current, status: data.status })
     } catch (err) {
       setCheckoutError(describeApiError(err, 'Не удалось перейти к оплате'))
-    } finally {
-      setRefresh((value) => value + 1)
-      checkoutInFlight.current = false
-      setSubmitting(false)
     }
+    checkoutInFlight.current = false
+    setSubmitting(false)
   }
 
   const canStart = canReplacePayment(payment?.status)
@@ -132,7 +132,7 @@ function PaymentForm() {
         </header>
         <form className={styles.form} onSubmit={proceed}>
           <h1 className={styles.heading}>
-            Оплата заказа{payment?.orderNumber && ` №${payment.orderNumber}`}
+            Идентификатор платежа{payment?.orderNumber && ` №${payment.orderNumber}`}
           </h1>
           {payment ? (
             <p className={styles.amount} title={PAYMENT_LABELS[payment.kind]}>
