@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { Alert, Box, Button, Chip, CircularProgress, Divider, Link, Paper, Stack, TextField, Typography } from '@mui/material'
+import { Alert, Box, Button, Chip, CircularProgress, Divider, Link, MenuItem, Paper, Stack, TextField, Typography } from '@mui/material'
 import RefreshIcon from '@mui/icons-material/Refresh'
 import SearchIcon from '@mui/icons-material/Search'
 import client from '../api/client'
@@ -8,7 +8,8 @@ import { formatPaymentAmount, PAYMENT_LABELS, type PaymentDetails, type PaymentS
 import { formatDateTime } from '../utils'
 
 interface PaymentOrder extends PaymentDetails {
-  orderNumber: string
+  id?: number
+  bsOrderNumber?: string | null
   createdAt: string
   clientName: string | null
   bsCustomerId: number | null
@@ -35,44 +36,62 @@ function statusColor(status: PaymentStatus) {
 
 export default function OrderLookupPage() {
   const [input, setInput] = useState('')
-  const [order, setOrder] = useState<PaymentOrder | null>(null)
-  const [busy, setBusy] = useState<'search' | 'refresh' | null>(null)
+  const [searchBy, setSearchBy] = useState<'order' | 'customer'>('order')
+  const [orders, setOrders] = useState<PaymentOrder[]>([])
+  const [searching, setSearching] = useState(false)
+  const [refreshing, setRefreshing] = useState<string | null>(null)
   const [notice, setNotice] = useState<{ severity: 'success' | 'info' | 'error'; text: string } | null>(null)
+  const busy = searching || refreshing !== null
+  const byCustomer = searchBy === 'customer'
   const number = input.trim().replace(/^№\s*/, '')
-  const valid = /^[1-9]\d{7}$/.test(number)
+  const valid = byCustomer
+    ? /^[1-9]\d{0,9}$/.test(number) && Number(number) <= 2_147_483_647
+    : /^[1-9]\d{7}$/.test(number)
+
+  function clearResults() {
+    setOrders([])
+    setNotice(null)
+  }
 
   async function search(event: FormEvent) {
     event.preventDefault()
     if (!valid || busy) return
-    setBusy('search')
-    setOrder(null)
-    setNotice(null)
+    setSearching(true)
+    clearResults()
     try {
-      const { data } = await client.get<PaymentOrder>(`/payments/orders/${number}`)
-      setOrder(data)
+      if (byCustomer) {
+        const { data } = await client.get<PaymentOrder[]>(`/payments/orders/customer/${number}`)
+        setOrders(data)
+        if (!data.length) setNotice({ severity: 'info', text: 'По этому ID клиента оплаты не найдены.' })
+      } else {
+        const { data } = await client.get<PaymentOrder>(`/payments/orders/${number}`)
+        setOrders([data])
+      }
     } catch (error) {
-      setNotice({ severity: 'error', text: describeApiError(error, 'Не удалось найти заказ') })
+      setNotice({ severity: 'error', text: describeApiError(error, byCustomer ? 'Не удалось загрузить оплаты' : 'Не удалось найти заказ') })
     } finally {
-      setBusy(null)
+      setSearching(false)
     }
   }
 
-  async function refresh() {
-    if (!order || busy) return
-    setBusy('refresh')
+  async function refresh(orderNumber: string) {
+    if (busy) return
+    setRefreshing(orderNumber)
     setNotice(null)
     try {
       const { data } = await client.post<{ order: PaymentOrder; checked: boolean }>(
-        `/payments/orders/${order.orderNumber}/refresh`,
+        `/payments/orders/${orderNumber}/refresh`,
       )
-      setOrder(data.order)
+      setOrders(current => current.map(order => order.orderNumber === orderNumber
+        ? { ...order, ...data.order, bsCustomerId: byCustomer ? order.bsCustomerId : data.order.bsCustomerId }
+        : order))
       setNotice(data.checked
         ? { severity: 'success', text: 'Статус проверен в ЮКассе.' }
         : { severity: 'info', text: 'Данные обновлены из CRM. Активного платежа для проверки нет.' })
     } catch (error) {
       setNotice({ severity: 'error', text: describeApiError(error, 'Не удалось обновить статус') })
     } finally {
-      setBusy(null)
+      setRefreshing(null)
     }
   }
 
@@ -80,25 +99,40 @@ export default function OrderLookupPage() {
     <Stack spacing={2.5} sx={{ maxWidth: 700, mx: 'auto' }}>
       <Box>
         <Typography variant="h4" fontWeight={800} gutterBottom>Заказы</Typography>
-        <Typography color="text.secondary">Введите восьмизначный номер заказа со страницы оплаты ЮКассы.</Typography>
+        <Typography color="text.secondary">Найдите оплату по номеру заказа ЮКассы или все оплаты по ID клиента BlueSales.</Typography>
       </Box>
       <Stack component="form" onSubmit={search} direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
-        <TextField fullWidth label="Номер заказа" value={input} disabled={!!busy} autoComplete="off"
-          placeholder="12345678" inputProps={{ inputMode: 'numeric' }}
-          error={!!number && !valid && number.length >= 8}
-          helperText={number && !valid && number.length >= 8 ? 'Нужны 8 цифр без начального нуля' : undefined}
+        <TextField select label="Искать по" value={searchBy} disabled={busy} sx={{ minWidth: 200 }}
+          onChange={event => {
+            setSearchBy(event.target.value === 'customer' ? 'customer' : 'order')
+            clearResults()
+          }}>
+          <MenuItem value="order">Номеру заказа</MenuItem>
+          <MenuItem value="customer">ID клиента BlueSales</MenuItem>
+        </TextField>
+        <TextField fullWidth label={byCustomer ? 'ID клиента BlueSales' : 'Номер заказа'}
+          value={input} disabled={busy} autoComplete="off"
+          placeholder={byCustomer ? '123456' : '12345678'} inputProps={{ inputMode: 'numeric' }}
+          error={!!number && !valid && (byCustomer || number.length >= 8)}
+          helperText={number && !valid && (byCustomer || number.length >= 8)
+            ? byCustomer ? 'Введите числовой ID клиента' : 'Нужны 8 цифр без начального нуля'
+            : undefined}
           sx={{ '& .MuiOutlinedInput-root': { bgcolor: 'background.paper' } }}
-          onChange={event => { setInput(event.target.value); setOrder(null); setNotice(null) }} />
-        <Button type="submit" variant="contained" disabled={!valid || !!busy} sx={{ minWidth: 132, height: 56 }}
-          startIcon={busy === 'search' ? <CircularProgress size={16} /> : <SearchIcon />}>
+          onChange={event => { setInput(event.target.value); clearResults() }} />
+        <Button type="submit" variant="contained" disabled={!valid || busy} sx={{ minWidth: 132, height: 56 }}
+          startIcon={searching ? <CircularProgress size={16} /> : <SearchIcon />}>
           Найти
         </Button>
       </Stack>
-      {order && (
-        <Paper variant="outlined" sx={{ p: { xs: 2, sm: 3 }, overflowWrap: 'anywhere' }}>
+      {notice && <Alert severity={notice.severity}>{notice.text}</Alert>}
+      {orders.map(order => (
+        <Paper key={order.id ?? order.orderNumber} variant="outlined" sx={{ p: { xs: 2, sm: 3 }, overflowWrap: 'anywhere' }}>
           <Stack spacing={2.5}>
             <Stack direction="row" useFlexGap flexWrap="wrap" alignItems="center" justifyContent="space-between" gap={1}>
-              <Typography variant="h6" fontWeight={700}>Заказ №{order.orderNumber}</Typography>
+              <Typography variant="h6" fontWeight={700}>
+                {order.orderNumber ? `Заказ №${order.orderNumber}`
+                  : order.bsOrderNumber ? `Заказ BlueSales №${order.bsOrderNumber}` : PAYMENT_LABELS[order.kind]}
+              </Typography>
               <Chip color={statusColor(order.status)} variant="outlined" label={statuses[order.status]} />
             </Stack>
             <Divider />
@@ -128,14 +162,16 @@ export default function OrderLookupPage() {
                 </Box>
               )}
             </Box>
-            <Button variant="outlined" disabled={!!busy} onClick={refresh} sx={{ alignSelf: { sm: 'flex-start' } }}
-              startIcon={busy === 'refresh' ? <CircularProgress size={16} /> : <RefreshIcon />}>
-              {busy === 'refresh' ? 'Проверяем…' : 'Обновить статус'}
-            </Button>
+            {order.orderNumber && (
+              <Button variant="outlined" disabled={busy} onClick={() => order.orderNumber && refresh(order.orderNumber)}
+                sx={{ alignSelf: { sm: 'flex-start' } }}
+                startIcon={refreshing === order.orderNumber ? <CircularProgress size={16} /> : <RefreshIcon />}>
+                {refreshing === order.orderNumber ? 'Проверяем…' : 'Обновить статус'}
+              </Button>
+            )}
           </Stack>
         </Paper>
-      )}
-      {notice && <Alert severity={notice.severity}>{notice.text}</Alert>}
+      ))}
     </Stack>
   )
 }

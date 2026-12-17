@@ -10,6 +10,47 @@ const { OrderEventsService } = require('../dist/orders/order-events.service');
 
 const databaseUrl = process.env.PAYMENTS_TEST_DATABASE_URL;
 
+test('customer lookup returns payment statuses for direct and legacy links', async () => {
+  const bsCustomerId = 12345678;
+  const paidAt = new Date('2026-12-01T10:00:00Z');
+  const createdAt = new Date('2026-12-01T09:00:00Z');
+  const service = new PaymentsService({
+    lead: { findUnique: async ({ where }) => {
+      assert.deepEqual(where, { bsCustomerId });
+      return { fullName: 'Клиент', name: null };
+    } },
+    bluesalesOrderInfo: { findMany: async ({ where }) => {
+      assert.deepEqual(where.OR, [
+        { bsCustomerId },
+        { bsCustomerId: null, order: { lead: { bsCustomerId } } },
+      ]);
+      return [{ bsOrderId: 42 }];
+    } },
+    orderPaymentLink: { findMany: async ({ where, orderBy, select }) => {
+      assert.deepEqual(where.OR, [
+        { bsCustomerId },
+        { bsCustomerId: null, bsOrderId: { in: [42] } },
+      ]);
+      assert.deepEqual(orderBy, [{ createdAt: 'desc' }, { id: 'desc' }]);
+      assert.deepEqual(select.attempts.orderBy, { attemptNumber: 'desc' });
+      assert.equal(select.attempts.take, 1);
+      return [
+        { id: 2, yooKassaOrderNumber: 87654321, bsOrderNumber: null, kind: 'FULL', amountKopecks: 70000,
+          createdAt, attempts: [{ status: 'SUCCEEDED', paidAt }] },
+        { id: 1, yooKassaOrderNumber: null, bsOrderNumber: 'BS-42', kind: 'PREPAYMENT', amountKopecks: 35000,
+          createdAt, attempts: [] },
+      ];
+    } },
+  });
+  assert.deepEqual(await service.findCustomerOrders(String(bsCustomerId)), [
+    { id: 2, orderNumber: '87654321', bsOrderNumber: null, clientName: 'Клиент', bsCustomerId,
+      kind: 'FULL', amountKopecks: 70000, createdAt, status: 'SUCCEEDED', paidAt },
+    { id: 1, orderNumber: null, bsOrderNumber: 'BS-42', clientName: 'Клиент', bsCustomerId,
+      kind: 'PREPAYMENT', amountKopecks: 35000, createdAt, status: 'READY', paidAt: null },
+  ]);
+  await assert.rejects(service.findCustomerOrders('2147483648'), { status: 400 });
+});
+
 test('previously issued order links still settle by polling', { skip: !databaseUrl }, async t => {
   Object.assign(process.env, {
     APP_DOMAIN: 'payments.example.test',

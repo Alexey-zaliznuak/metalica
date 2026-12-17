@@ -32,6 +32,17 @@ const PROVIDER_STATUSES = {
   canceled: 'CANCELED',
 } as const;
 const LATEST_ATTEMPT = { attemptNumber: 'desc' } satisfies Prisma.PaymentAttemptOrderByWithRelationInput;
+const PAYMENT_SUMMARY = {
+  kind: true, amountKopecks: true, createdAt: true,
+  attempts: { orderBy: LATEST_ATTEMPT, take: 1, select: { status: true, paidAt: true } },
+} satisfies Prisma.OrderPaymentLinkSelect;
+
+function paymentSummary(link: Prisma.OrderPaymentLinkGetPayload<{ select: typeof PAYMENT_SUMMARY }>) {
+  return {
+    kind: link.kind, amountKopecks: link.amountKopecks, createdAt: link.createdAt,
+    status: link.attempts[0]?.status ?? 'READY' as const, paidAt: link.attempts[0]?.paidAt ?? null,
+  };
+}
 
 function receiptCustomer(contact?: string) {
   const value = contact?.trim();
@@ -140,9 +151,8 @@ export class PaymentsService {
     const link = await this.prisma.orderPaymentLink.findUnique({
       where: { yooKassaOrderNumber: this.orderNumber(number) },
       select: {
-        bsOrderId: true, bsCustomerId: true, createdAt: true, kind: true, amountKopecks: true,
+        ...PAYMENT_SUMMARY, bsOrderId: true, bsCustomerId: true,
         lead: { select: clientFields },
-        attempts: { orderBy: LATEST_ATTEMPT, take: 1, select: { status: true, paidAt: true } },
       },
     });
     if (!link) throw new NotFoundException('Заказ ЮКассы не найден');
@@ -152,13 +162,46 @@ export class PaymentsService {
       select: { bsCustomerId: true, order: { select: { lead: { select: clientFields } } } },
     }) : null;
     const client = link.lead ?? legacy?.order.lead;
-    const attempt = link.attempts[0];
     return {
-      orderNumber: number, kind: link.kind, amountKopecks: link.amountKopecks, createdAt: link.createdAt,
+      ...paymentSummary(link), orderNumber: number,
       clientName: client?.fullName || client?.name || null,
       bsCustomerId: link.bsCustomerId ?? client?.bsCustomerId ?? legacy?.bsCustomerId ?? null,
-      status: attempt?.status ?? 'READY', paidAt: attempt?.paidAt ?? null,
     };
+  }
+
+  async findCustomerOrders(id: string) {
+    const bsCustomerId = Number(id);
+    if (!/^[1-9]\d{0,9}$/.test(id) || bsCustomerId > 2_147_483_647) {
+      throw new BadRequestException('Введите корректный ID клиента BlueSales');
+    }
+
+    const [client, legacyOrders] = await Promise.all([
+      this.prisma.lead.findUnique({ where: { bsCustomerId }, select: { fullName: true, name: true } }),
+      this.prisma.bluesalesOrderInfo.findMany({
+        where: { OR: [
+          { bsCustomerId },
+          { bsCustomerId: null, order: { lead: { bsCustomerId } } },
+        ] },
+        select: { bsOrderId: true },
+      }),
+    ]);
+    const links = await this.prisma.orderPaymentLink.findMany({
+      where: { OR: [
+        { bsCustomerId },
+        { bsCustomerId: null, bsOrderId: { in: legacyOrders.map(order => order.bsOrderId) } },
+      ] },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { ...PAYMENT_SUMMARY, id: true, yooKassaOrderNumber: true, bsOrderNumber: true },
+    });
+
+    return links.map(link => ({
+      ...paymentSummary(link),
+      id: link.id,
+      orderNumber: link.yooKassaOrderNumber?.toString() ?? null,
+      bsOrderNumber: link.bsOrderNumber,
+      clientName: client?.fullName || client?.name || null,
+      bsCustomerId,
+    }));
   }
 
   async refreshOrder(number: string) {

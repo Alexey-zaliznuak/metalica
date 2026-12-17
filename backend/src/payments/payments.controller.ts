@@ -49,6 +49,12 @@ export class PaymentOrdersController {
     return this.payments.findOrder(number);
   }
 
+  @Get('customer/:id')
+  @Header('Cache-Control', 'no-store')
+  findCustomerOrders(@Param('id') id: string) {
+    return this.payments.findCustomerOrders(id);
+  }
+
   @Post(':number/refresh')
   @Header('Cache-Control', 'no-store')
   @HttpCode(200)
