@@ -98,6 +98,7 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
   private loopActive = false;
   /** Ручные обновления с карточки заказа: id заказа → в работе по одному. */
   private readonly pendingManualRefreshIds = new Set<number>();
+  private readonly pendingLeadImports = new Map<number, Promise<number | null>>();
   private manualRefreshPumpActive = false;
   private closesSketchStatusCache: { ids: Set<number>; expiresAt: number } | null = null;
   private closesSketchStatusLoad: Promise<Set<number>> | null = null;
@@ -176,6 +177,29 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
 
   private get inboundSyncEnabled(): boolean {
     return this.inboundSync.enabled;
+  }
+
+  // Одновременные открытия ссылок одного клиента ждут общий запрос и запись лида.
+  importLeadById(bsCustomerId: number): Promise<number | null> {
+    const pending = this.pendingLeadImports.get(bsCustomerId);
+    if (pending) return pending;
+    const task = this.fetchAndSaveLead(bsCustomerId)
+      .finally(() => this.pendingLeadImports.delete(bsCustomerId));
+    this.pendingLeadImports.set(bsCustomerId, task);
+    return task;
+  }
+
+  private async fetchAndSaveLead(bsCustomerId: number): Promise<number | null> {
+    if (!this.canRefreshFromBluesales) throw new BluesalesSyncPausedError('Импорт клиента недоступен');
+    const customers = await this.api.getCustomersByIds([bsCustomerId], {
+      priority: 'interactive', respectSyncSchedule: true, label: 'payments',
+    });
+    if (customers.length === 0) return null;
+    const customer = customers.find(item => item.id === bsCustomerId);
+    if (!customer) throw new Error('BlueSales вернул другого клиента');
+    const leadId = await this.upsertLead(customer);
+    if (leadId === null) throw new BluesalesSyncPausedError('Импорт клиента остановлен');
+    return leadId;
   }
 
   /**

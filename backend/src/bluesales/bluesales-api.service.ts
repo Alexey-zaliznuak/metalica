@@ -842,7 +842,7 @@ export class BluesalesApiService {
   /** Получить конкретных клиентов по списку BS-идентификаторов (до 500 штук). */
   async getCustomersByIds(
     ids: number[],
-    priority: BsRequestPriority = 'background',
+    options: BsRequestPriority | BsRequestOptions = 'background',
   ): Promise<BsCustomer[]> {
     if (ids.length === 0) return [];
     const result = await this.send<GetCustomersResponse>(
@@ -863,7 +863,7 @@ export class BluesalesApiService {
         pageSize: ids.length,
         startRowNumber: 0,
       },
-      priority,
+      options,
     );
     return result.customers ?? [];
   }

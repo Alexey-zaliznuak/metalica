@@ -3,12 +3,48 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { PrismaClient } = require('@prisma/client');
+const { BluesalesSyncService } = require('../dist/bluesales/bluesales-sync.service');
 const { LeadPaymentsService } = require('../dist/payments/lead-payments.service');
 const { PaymentsService } = require('../dist/payments/payments.service');
 const { YooKassaService } = require('../dist/payments/yookassa.service');
 const { OrderEventsService } = require('../dist/orders/order-events.service');
 
 const databaseUrl = process.env.PAYMENTS_TEST_DATABASE_URL;
+
+function customerSync(prisma, api, inbound = { enabled: true }) {
+  const config = { get: (_, fallback) => fallback };
+  return new BluesalesSyncService(api, prisma, config, null, null, inbound);
+}
+
+test('opening a payment distinguishes missing customers from unavailable or inconsistent BlueSales data', async () => {
+  const inbound = { enabled: false };
+  const prisma = { lead: { findUnique: async () => null } };
+  let calls = 0;
+  const sync = customerSync(prisma, {
+    isConfigured: true,
+    async getCustomersByIds(ids, options) {
+      calls++;
+      assert.deepEqual(ids, [12345]);
+      assert.equal(options.priority, 'interactive');
+      assert.equal(options.respectSyncSchedule, true);
+      if (calls === 1) throw new Error('network error');
+      if (calls === 2) return [{ id: 12346 }];
+      return [];
+    },
+  }, inbound);
+  let saves = 0;
+  sync.upsertLead = async () => ++saves;
+  const service = new PaymentsService(prisma, null, null, sync);
+  const open = () => service.open('pre', '12345', '500');
+  await assert.rejects(open(), { status: 503 });
+  assert.equal(calls, 0);
+  inbound.enabled = true;
+  await Promise.all([assert.rejects(open(), { status: 503 }), assert.rejects(open(), { status: 503 })]);
+  assert.equal(calls, 1);
+  await assert.rejects(open(), { status: 503 });
+  await assert.rejects(open(), { status: 404 });
+  assert.equal(saves, 0);
+});
 
 test('customer lookup returns payment statuses for direct and legacy links', async () => {
   const bsCustomerId = 12345678;
@@ -191,14 +227,16 @@ test('lead links and BlueSales outbox survive concurrent opens, polling and unce
   const prisma = new PrismaClient({ datasourceUrl: databaseUrl });
   const bsCustomerId = 1900000002;
   const leadId = String(bsCustomerId);
-  let field = 'Старая запись менеджера';
+  let field = '';
+  let reads = 0;
   let writes = 0;
   let loseAnswer = true;
   const api = {
     isConfigured: true,
     async getCustomersByIds(ids) {
+      reads++;
       assert.deepEqual(ids, [bsCustomerId]);
-      return [{ id: bsCustomerId, customFields: [{ fieldId: 18329, value: field }] }];
+      return [{ id: bsCustomerId, fullName: 'Клиент тестовой оплаты', customFields: [{ fieldId: 18329, value: field }] }];
     },
     async send(method, data) {
       assert.equal(method, 'customers.update');
@@ -211,8 +249,9 @@ test('lead links and BlueSales outbox survive concurrent opens, polling and unce
     },
   };
   const outbox = new LeadPaymentsService(prisma, api);
-  const service = new PaymentsService(prisma, new YooKassaService(), outbox);
-  const other = new PaymentsService(prisma, new YooKassaService(), outbox);
+  const sync = customerSync(prisma, api);
+  const service = new PaymentsService(prisma, new YooKassaService(), outbox, sync);
+  const other = new PaymentsService(prisma, new YooKassaService(), outbox, sync);
   const requests = [];
   const records = new Map();
   let sbpOnly = true;
@@ -239,17 +278,20 @@ test('lead links and BlueSales outbox survive concurrent opens, polling and unce
     await Promise.all([service.pollPayments(), other.pollPayments()]);
   };
   const lead = () => prisma.lead.findUniqueOrThrow({ where: { bsCustomerId } });
-  await prisma.lead.create({ data: { bsCustomerId, fullName: 'Клиент тестовой оплаты' } });
+  assert.equal(await prisma.lead.findUnique({ where: { bsCustomerId } }), null);
   try {
     for (const invalid of ['0.99', '700001', '1.009', '-1', '1e3']) {
       await assert.rejects(service.open('pre', leadId, invalid), { status: 400 });
     }
     await assert.rejects(service.open('unknown', leadId, '100'), { status: 400 });
     await assert.rejects(service.open('pre', '2147483648', '100'), { status: 400 });
-    await assert.rejects(service.open('pre', '1900000003', '100'), { status: 404 });
+    assert.equal(reads, 0);
     assert.equal(requests.length, 0);
     const start = Date.now();
     const opened = await Promise.all(['735', '735.00', '735,0', '0735'].map(value => service.open('pre', leadId, value)));
+    assert.equal((await lead()).fullName, 'Клиент тестовой оплаты');
+    assert.equal(reads, 1);
+    field = 'Старая запись менеджера';
     assert.equal(new Set(opened.map(r => r.token)).size, opened.length);
     assert.equal(new Set(opened.map(r => r.orderNumber)).size, opened.length);
     assert.ok(opened.every(result => result.status === 'READY'));
@@ -277,6 +319,7 @@ test('lead links and BlueSales outbox survive concurrent opens, polling and unce
     assert.equal(first.orderNumber, number);
     assert.equal((await service.details(first.token)).status, 'PENDING');
     const reopened = await service.open('pre', leadId, '735');
+    assert.equal(reads, 1, 'a saved customer needs no further lookup');
     assert.notEqual(reopened.orderNumber, number);
     assert.equal(reopened.status, 'READY');
     await service.checkout(first.token, 'other@example.org');
@@ -422,7 +465,7 @@ test('lead links and BlueSales outbox survive concurrent opens, polling and unce
   } finally {
     await prisma.paymentAttempt.deleteMany({ where: { link: { bsCustomerId } } });
     await prisma.orderPaymentLink.deleteMany({ where: { bsCustomerId } });
-    await prisma.lead.delete({ where: { bsCustomerId } });
+    await prisma.lead.deleteMany({ where: { bsCustomerId } });
     await prisma.$disconnect();
   }
 });

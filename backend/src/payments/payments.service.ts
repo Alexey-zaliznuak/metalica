@@ -6,6 +6,7 @@ import { Interval } from '@nestjs/schedule';
 import { isEmail, isPhoneNumber } from 'class-validator';
 import { OrderPaymentLink, PaymentAttempt, PaymentAttemptStatus, Prisma } from '@prisma/client';
 import { randomInt, randomUUID } from 'node:crypto';
+import { BluesalesSyncService } from '../bluesales/bluesales-sync.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { LeadPaymentsService, paymentLine } from './lead-payments.service';
 import { YooKassaError, YooKassaInvoice, YooKassaPayment, YooKassaService } from './yookassa.service';
@@ -111,6 +112,7 @@ export class PaymentsService {
     private readonly prisma: PrismaService,
     private readonly yooKassa: YooKassaService,
     private readonly leadPayments: LeadPaymentsService,
+    private readonly bluesales: BluesalesSyncService,
   ) {}
 
   async open(kind: string, leadId: string, amount: string) {
@@ -123,7 +125,13 @@ export class PaymentsService {
       bsCustomerId, kind: LINK_KINDS[kind as keyof typeof LINK_KINDS], amountKopecks: parseKopecks(amount),
     };
     const lead = await this.prisma.lead.findUnique({ where: { bsCustomerId }, select: { id: true } });
-    if (!lead) throw new NotFoundException('Клиент не найден. Проверьте ссылку у менеджера');
+    if (!lead) {
+      const importedId = await this.bluesales.importLeadById(bsCustomerId).catch(error => {
+        this.logger.warn(`Не удалось загрузить клиента BlueSales #${bsCustomerId}: ${error?.constructor?.name}`);
+        throw new ServiceUnavailableException('Не удалось проверить данные клиента. Попробуйте обновить страницу позже');
+      });
+      if (importedId === null) throw new NotFoundException('Клиент не найден. Проверьте ссылку у менеджера');
+    }
     this.yooKassa.receiptSettings(reference.kind);
     // Each visit owns a token. Checkout reuses it after the customer chooses a receipt address.
     const link = await this.withOrderNumberRetry(() => this.prisma.orderPaymentLink.create({
