@@ -1,18 +1,20 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { OrderDirection, Prisma, Role, UserScope } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { PrismaService } from '../prisma/prisma.service';
+import { ChatsGateway } from '../realtime/chats.gateway';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 
 @Injectable()
 export class UsersService {
-  constructor(private prisma: PrismaService) {}
+  constructor(private prisma: PrismaService, private gateway: ChatsGateway) {}
 
   private userListSelect = {
     id: true,
@@ -44,6 +46,7 @@ export class UsersService {
 
   findAll() {
     return this.prisma.user.findMany({
+      where: { deletedAt: null },
       select: this.userListSelect,
       orderBy: { id: 'asc' },
     });
@@ -52,7 +55,7 @@ export class UsersService {
   /** Список только художников для экрана управления сменами. */
   findShiftArtists() {
     return this.prisma.user.findMany({
-      where: { role: { in: UsersService.DESIGNER_ROLES } },
+      where: { deletedAt: null, role: { in: UsersService.DESIGNER_ROLES } },
       select: this.userListSelect,
       orderBy: [{ role: 'asc' }, { name: 'asc' }],
     });
@@ -80,7 +83,7 @@ export class UsersService {
   }
 
   async update(id: number, dto: UpdateUserDto) {
-    const existing = await this.prisma.user.findUnique({ where: { id } });
+    const existing = await this.prisma.user.findUnique({ where: { id, deletedAt: null } });
     if (!existing) {
       throw new NotFoundException('Пользователь не найден');
     }
@@ -130,10 +133,40 @@ export class UsersService {
     }
 
     return this.prisma.user.update({
-      where: { id },
+      where: { id, deletedAt: null },
       data,
       select: this.userListSelect,
     });
+  }
+
+  async remove(id: number, actorId: number) {
+    if (id === actorId) throw new BadRequestException('Нельзя удалить свой аккаунт');
+
+    await this.prisma.$transaction(async tx => {
+      // Два администратора не должны одновременно удалить друг друга.
+      const users = await tx.$queryRaw<{ id: number; role: Role }[]>`
+        SELECT id, role FROM "User"
+        WHERE id IN (${actorId}, ${id}) AND "deletedAt" IS NULL
+        ORDER BY id FOR UPDATE
+      `;
+      if (!users.some(user => user.id === actorId && user.role === Role.ADMIN)) {
+        throw new ForbiddenException();
+      }
+      if (!users.some(user => user.id === id)) throw new NotFoundException('Пользователь не найден');
+
+      // Сохраняем авторство сообщений и историю заказов. Логины при вводе
+      // приводятся к нижнему регистру, поэтому служебное имя не займёт логин.
+      await tx.user.update({
+        where: { id },
+        data: {
+          deletedAt: new Date(), username: `DELETED-${id}`, passwordHash: '',
+          onShift: false, onShiftAt: null, scopes: [], directions: [],
+        },
+      });
+      await tx.chatMember.deleteMany({ where: { userId: id } });
+      await tx.userOrderStatusNotification.deleteMany({ where: { userId: id } });
+    });
+    this.gateway.disconnectUser(id);
   }
 
   /**
@@ -142,7 +175,7 @@ export class UsersService {
    */
   async setShift(id: number, onShift: boolean) {
     const existing = await this.prisma.user.findUnique({
-      where: { id },
+      where: { id, deletedAt: null },
       select: { role: true, onShift: true },
     });
     if (!existing) {
@@ -155,13 +188,13 @@ export class UsersService {
     }
     if (existing.onShift === onShift) {
       return this.prisma.user.findUniqueOrThrow({
-        where: { id },
+        where: { id, deletedAt: null },
         select: this.userListSelect,
       });
     }
 
     return this.prisma.user.update({
-      where: { id },
+      where: { id, deletedAt: null },
       data: { onShift, onShiftAt: new Date() },
       select: this.userListSelect,
     });

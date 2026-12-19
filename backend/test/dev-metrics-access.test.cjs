@@ -13,6 +13,7 @@ const { ImageQueueMetricsService } = require('../dist/storage/image-queue-metric
 const { ProductionTaskMetricsService } = require('../dist/storage/production-task-metrics.service');
 const { UsersController } = require('../dist/users/users.controller');
 const { UsersService } = require('../dist/users/users.service');
+const { ChatsGateway } = require('../dist/realtime/chats.gateway');
 const { JwtStrategy } = require('../dist/auth/jwt.strategy');
 const { PrismaService } = require('../dist/prisma/prisma.service');
 
@@ -45,6 +46,7 @@ test('API metrics permission grants read access without granting admin actions',
   Module({
     imports: [PassportModule], controllers: [DevMetricsController, UsersController],
     providers: [JwtStrategy, UsersService,
+      { provide: ChatsGateway, useValue: { disconnectUser() {} } },
       { provide: PrismaService, useValue: prisma },
       { provide: BluesalesMetricsService, useValue: { overview: () => ({ kind: 'api' }) } },
       { provide: ImageQueueMetricsService, useValue: { overview: () => ({ kind: 'images' }) } },
@@ -99,6 +101,7 @@ test('API metrics permission grants read access without granting admin actions',
 
   await t.test('revoking the scope takes effect for already issued tokens and does not trust stale JWT claims', async () => {
     const staleToken = tokenFor(2, { role: 'ADMIN' });
+    assert.equal((await request('/users/3', staleToken, 'DELETE')).status, 403);
     assert.equal((await request('/users/2', adminToken, 'PATCH', { scopes: [] })).status, 200);
     for (const endpoint of endpoints) assert.equal((await request(endpoint, staleToken)).status, 403, endpoint);
     assert.equal((await request('/dev-metrics/inbound-sync', staleToken, 'PATCH', { enabled: true })).status, 403);

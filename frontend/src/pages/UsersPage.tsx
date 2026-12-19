@@ -27,6 +27,7 @@ import {
 } from '@mui/material'
 import PersonAddIcon from '@mui/icons-material/PersonAdd'
 import EditIcon from '@mui/icons-material/Edit'
+import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
 import Visibility from '@mui/icons-material/Visibility'
 import VisibilityOff from '@mui/icons-material/VisibilityOff'
 import { AxiosError } from 'axios'
@@ -83,6 +84,9 @@ export default function UsersPage() {
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const [shiftSavingId, setShiftSavingId] = useState<number | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<AdminUser | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
 
   const isEditing = editingUser !== null
   // Смена и направления существуют только у художников: они участвуют в
@@ -132,6 +136,21 @@ export default function UsersPage() {
     setDirections(u.directions ?? [])
     setFormError(null)
     setDialogOpen(true)
+  }
+
+  const handleDelete = async () => {
+    if (!canManageAccounts || !deleteTarget || deleting) return
+    setDeleting(true)
+    setDeleteError(null)
+    try {
+      await client.delete(`/users/${deleteTarget.id}`)
+      setUsers((prev) => prev.filter((u) => u.id !== deleteTarget.id))
+      setDeleteTarget(null)
+    } catch (err) {
+      setDeleteError(describeApiError(err, 'Не удалось удалить пользователя'))
+    } finally {
+      setDeleting(false)
+    }
   }
 
   const toggleShift = async (u: AdminUser, onShift: boolean) => {
@@ -259,33 +278,20 @@ export default function UsersPage() {
                 <TableCell>Имя</TableCell>
                 <TableCell>Роль</TableCell>
                 <TableCell align="center">На смене</TableCell>
-                <TableCell sx={{ display: { xs: 'none', lg: 'table-cell' } }}>
-                  Направления
-                </TableCell>
-                {canManageAccounts && (
-                  <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>
-                    Скоупы
-                  </TableCell>
-                )}
-                {canManageAccounts && (
-                  <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>
-                    Создан
-                  </TableCell>
-                )}
                 {canManageAccounts && <TableCell align="right">Действия</TableCell>}
               </TableRow>
             </TableHead>
             <TableBody>
               {loading && (
                 <TableRow>
-                  <TableCell colSpan={canManageAccounts ? 9 : 5} align="center" sx={{ py: 6 }}>
+                  <TableCell colSpan={canManageAccounts ? 6 : 4} align="center" sx={{ py: 6 }}>
                     <CircularProgress />
                   </TableCell>
                 </TableRow>
               )}
               {!loading && users.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={canManageAccounts ? 9 : 5} align="center" sx={{ py: 6 }}>
+                  <TableCell colSpan={canManageAccounts ? 6 : 4} align="center" sx={{ py: 6 }}>
                     <Typography color="text.secondary">
                       Пользователей пока нет
                     </Typography>
@@ -333,62 +339,28 @@ export default function UsersPage() {
                         </Typography>
                       )}
                     </TableCell>
-                    <TableCell sx={{ display: { xs: 'none', lg: 'table-cell' } }}>
-                      {!isDesignerRole(u.role) ? (
-                        <Typography variant="body2" color="text.secondary">
-                          —
-                        </Typography>
-                      ) : (u.directions ?? []).length === 0 ? (
-                        <Typography variant="body2" color="warning.main">
-                          Не заданы
-                        </Typography>
-                      ) : (
-                        <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
-                          {(u.directions ?? []).map((direction) => (
-                            <Chip
-                              key={`${u.id}-${direction}`}
-                              size="small"
-                              label={directionLabel(direction)}
-                              variant="outlined"
-                            />
-                          ))}
-                        </Stack>
-                      )}
-                    </TableCell>
                     {canManageAccounts && (
-                      <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>
-                        <Stack direction="row" spacing={0.5} flexWrap="wrap">
-                          {(u.scopes ?? []).length === 0 ? (
-                            <Typography variant="body2" color="text.secondary">
-                              —
-                            </Typography>
-                          ) : (
-                            (u.scopes ?? []).map((scope) => (
-                              <Chip
-                                key={`${u.id}-${scope}`}
-                                size="small"
-                                label={scopeLabel(scope)}
-                                variant="outlined"
-                              />
-                            ))
-                          )}
-                        </Stack>
-                      </TableCell>
-                    )}
-                    {canManageAccounts && (
-                      <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>
-                        <Typography variant="body2" color="text.secondary">
-                          {formatDateTime(u.createdAt)}
-                        </Typography>
-                      </TableCell>
-                    )}
-                    {canManageAccounts && (
-                      <TableCell align="right">
+                      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
                         <Tooltip title="Редактировать">
-                          <IconButton size="small" onClick={() => openEdit(u)}>
+                          <IconButton size="small" aria-label={`Редактировать пользователя ${u.name}`} onClick={() => openEdit(u)}>
                             <EditIcon fontSize="small" />
                           </IconButton>
                         </Tooltip>
+                        {u.id !== currentUser.id && (
+                          <Tooltip title="Удалить пользователя">
+                            <IconButton
+                              size="small"
+                              color="error"
+                              aria-label={`Удалить пользователя ${u.name}`}
+                              onClick={() => {
+                                setDeleteError(null)
+                                setDeleteTarget(u)
+                              }}
+                            >
+                              <DeleteOutlineIcon fontSize="small" />
+                            </IconButton>
+                          </Tooltip>
+                        )}
                       </TableCell>
                     )}
                   </TableRow>
@@ -397,6 +369,31 @@ export default function UsersPage() {
           </Table>
         </TableContainer>
       </Paper>
+
+      <Dialog
+        open={canManageAccounts && !!deleteTarget}
+        onClose={() => !deleting && setDeleteTarget(null)}
+        maxWidth="xs"
+        fullWidth
+        aria-labelledby="delete-user-title"
+      >
+        <DialogTitle id="delete-user-title">Удалить пользователя?</DialogTitle>
+        <DialogContent>
+          <Typography sx={{ overflowWrap: 'anywhere' }}>
+            <strong>{deleteTarget?.name} ({deleteTarget?.username})</strong> потеряет доступ к системе.
+            Сообщения и история заказов сохранятся.
+          </Typography>
+          {deleteError && <Alert severity="error" sx={{ mt: 2 }}>{deleteError}</Alert>}
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button autoFocus onClick={() => setDeleteTarget(null)} disabled={deleting}>
+            Отмена
+          </Button>
+          <Button variant="contained" color="error" onClick={handleDelete} disabled={deleting}>
+            {deleting ? 'Удаление…' : 'Удалить'}
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       <Dialog
         open={dialogOpen}

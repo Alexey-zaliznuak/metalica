@@ -14,7 +14,7 @@ export class AuthService {
 
   async login(dto: LoginDto) {
     const username = dto.username.trim().toLowerCase();
-    const user = await this.prisma.user.findUnique({ where: { username } });
+    const user = await this.prisma.user.findUnique({ where: { username, deletedAt: null } });
     if (!user) {
       throw new UnauthorizedException('Неверный логин или пароль');
     }

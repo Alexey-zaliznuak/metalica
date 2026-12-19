@@ -151,7 +151,7 @@ export class AssignmentService {
       `;
 
       const candidates = await tx.user.findMany({
-        where: { role, onShift: true, directions: { has: direction } },
+        where: { role, onShift: true, deletedAt: null, directions: { has: direction } },
         select: { id: true, name: true },
         orderBy: { id: 'asc' },
       });

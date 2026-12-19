@@ -54,7 +54,7 @@ export class ChatsGateway implements OnModuleInit, OnGatewayConnection {
           secret: process.env.JWT_SECRET || 'dev-secret-change-me',
         });
         const user = await this.prisma.user.findUnique({
-          where: { id: payload.sub },
+          where: { id: payload.sub, deletedAt: null },
           select: { id: true },
         });
         if (!user) {
@@ -139,6 +139,10 @@ export class ChatsGateway implements OnModuleInit, OnGatewayConnection {
 
   emitToUser(userId: number, event: string, payload: unknown) {
     this.server.to(userRoomName(userId)).emit(event, payload);
+  }
+
+  disconnectUser(userId: number) {
+    this.server.in(userRoomName(userId)).disconnectSockets(true);
   }
 
   private extractToken(socket: AuthenticatedSocket): string | null {

@@ -949,6 +949,7 @@ export class OrdersService {
   async getAssignees() {
     const users = await this.prisma.user.findMany({
       where: {
+        deletedAt: null,
         role: {
           in: [Role.MANAGER, Role.SKETCH_DESIGNER, Role.REVISION_DESIGNER],
         },
@@ -1636,7 +1637,7 @@ export class OrdersService {
       return null;
     }
     const user = await this.prisma.user.findUnique({
-      where: { id: userId },
+      where: { id: userId, deletedAt: null },
       select: { id: true, name: true, role: true },
     });
     if (!user) {

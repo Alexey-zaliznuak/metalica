@@ -255,6 +255,7 @@ export class NotificationsService {
         SELECT u.id, 'CHAT_MESSAGE'::"NotificationType", ${dedupeKey}, ${payloadJson}::jsonb, NOW(), NOW()
         FROM "User" u
         WHERE u.id <> ${params.authorId}
+          AND u."deletedAt" IS NULL
           AND NOT EXISTS (
             SELECT 1
             FROM "ChatNotificationPref" p

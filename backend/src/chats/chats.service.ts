@@ -89,6 +89,10 @@ export class ChatsService {
 
   async create(dto: CreateChatDto, currentUser: AuthUser) {
     const uniqueMemberIds = Array.from(new Set([currentUser.id, ...(dto.memberIds ?? [])]));
+    const memberCount = await this.prisma.user.count({
+      where: { id: { in: uniqueMemberIds }, deletedAt: null },
+    });
+    if (memberCount !== uniqueMemberIds.length) throw new NotFoundException('Участник чата не найден');
 
     const chat = await this.prisma.chat.create({
       data: {
@@ -153,7 +157,7 @@ export class ChatsService {
   async addMember(chatId: number, dto: AddChatMemberDto, currentUser: AuthUser) {
     await this.ensureCanManage(chatId, currentUser);
 
-    const targetUser = await this.prisma.user.findUnique({ where: { id: dto.userId } });
+    const targetUser = await this.prisma.user.findUnique({ where: { id: dto.userId, deletedAt: null } });
     if (!targetUser) {
       throw new NotFoundException('Пользователь не найден');
     }
@@ -362,6 +366,7 @@ export class ChatsService {
 
   async listUsers() {
     const users = await this.prisma.user.findMany({
+      where: { deletedAt: null },
       select: { id: true, username: true, name: true, role: true },
       orderBy: [{ name: 'asc' }],
     });

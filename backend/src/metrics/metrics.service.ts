@@ -389,7 +389,7 @@ export class MetricsService {
           where: {
             role: { in: [Role.SKETCH_DESIGNER, Role.REVISION_DESIGNER] },
           },
-          select: { id: true, name: true, username: true, role: true },
+          select: { id: true, name: true, username: true, role: true, deletedAt: true },
           orderBy: [{ role: 'asc' }, { name: 'asc' }],
         }),
         this.prisma.order.groupBy({
@@ -419,7 +419,7 @@ export class MetricsService {
     const artistData: WorkloadEntry[] = artists.map((user) => ({
       userId: user.id,
       name: user.name,
-      username: user.username,
+      username: user.deletedAt ? '' : user.username,
       role: user.role,
       deliveryOrders: 0,
       onboardingOrders: 0,

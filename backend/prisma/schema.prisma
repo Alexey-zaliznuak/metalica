@@ -192,6 +192,7 @@ model User {
   notifications            Notification[]
   chatNotificationPrefs    ChatNotificationPref[]
   orderStatusNotifications UserOrderStatusNotification[]
+  deletedAt                DateTime?
   createdAt                DateTime            @default(now())
   updatedAt                DateTime            @updatedAt
 
