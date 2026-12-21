@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { OrderDirection, Prisma, Role } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { resolveOrderDirection } from './order-direction';
+import { nextAssignment, RotationCursor } from './rotation';
 
 /**
  * Окно автораспределения: заказы, входящие в статус вне этого интервала
@@ -125,9 +126,8 @@ export class AssignmentService {
   }
 
   /**
-   * Round-robin по кругу «направление × роль». Курсор круга блокируется на время
-   * транзакции, поэтому параллельные синк и ручная смена статуса не выдают
-   * одного художника дважды подряд.
+   * Блокируем курсор круга «направление × роль», чтобы параллельные назначения
+   * учитывали доли друг друга. Заказ, курсор и событие сохраняем атомарно.
    */
   private async assignNext(
     orderId: number,
@@ -142,8 +142,8 @@ export class AssignmentService {
         VALUES (${direction}::"OrderDirection", ${role}::"Role", now(), now())
         ON CONFLICT ("direction", "designerRole") DO NOTHING
       `;
-      const locked = await tx.$queryRaw<Array<{ lastUserId: number | null }>>`
-        SELECT "lastUserId"
+      const [cursor] = await tx.$queryRaw<RotationCursor[]>`
+        SELECT "lastUserId", "balances"
         FROM "AssignmentCursor"
         WHERE "direction" = ${direction}::"OrderDirection"
           AND "designerRole" = ${role}::"Role"
@@ -151,17 +151,16 @@ export class AssignmentService {
       `;
 
       const candidates = await tx.user.findMany({
-        where: { role, onShift: true, deletedAt: null, directions: { has: direction } },
-        select: { id: true, name: true },
+        where: {
+          role, onShift: true, deletedAt: null, directions: { has: direction },
+          assignmentPercent: { gt: 0 },
+        },
+        select: { id: true, name: true, assignmentPercent: true },
         orderBy: { id: 'asc' },
       });
-      if (candidates.length === 0) return null;
-
-      const lastUserId = locked[0]?.lastUserId ?? null;
-      const next =
-        candidates.find(
-          (candidate) => lastUserId === null || candidate.id > lastUserId,
-        ) ?? candidates[0];
+      const result = nextAssignment(candidates, cursor);
+      if (!result) return null;
+      const { assignee: next, balances } = result;
 
       // Пока ждали блокировку, художника могли назначить вручную — тогда
       // круг не двигаем.
@@ -171,12 +170,10 @@ export class AssignmentService {
       });
       if (updated.count === 0) return null;
 
-      await tx.$executeRaw`
-        UPDATE "AssignmentCursor"
-        SET "lastUserId" = ${next.id}, "updatedAt" = now()
-        WHERE "direction" = ${direction}::"OrderDirection"
-          AND "designerRole" = ${role}::"Role"
-      `;
+      await tx.assignmentCursor.update({
+        where: { direction_designerRole: { direction, designerRole: role } },
+        data: { lastUserId: next.id, balances },
+      });
       await tx.orderEvent.create({
         data: {
           orderId,

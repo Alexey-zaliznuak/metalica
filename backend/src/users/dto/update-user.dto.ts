@@ -1,4 +1,4 @@
-import { IsArray, IsEnum, IsOptional, IsString, MinLength } from 'class-validator';
+import { IsArray, IsEnum, IsInt, IsOptional, IsString, Max, Min, MinLength, ValidateIf } from 'class-validator';
 import { OrderDirection, Role, UserScope } from '@prisma/client';
 
 export class UpdateUserDto {
@@ -30,4 +30,10 @@ export class UpdateUserDto {
   @IsArray()
   @IsEnum(OrderDirection, { each: true })
   directions?: OrderDirection[];
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsInt()
+  @Min(0)
+  @Max(100)
+  assignmentPercent?: number;
 }

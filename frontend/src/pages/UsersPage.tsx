@@ -81,6 +81,7 @@ export default function UsersPage() {
   const [role, setRole] = useState<UserRole>('MANAGER')
   const [scopes, setScopes] = useState<UserScope[]>([])
   const [directions, setDirections] = useState<OrderDirection[]>([])
+  const [assignmentPercent, setAssignmentPercent] = useState('100')
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const [shiftSavingId, setShiftSavingId] = useState<number | null>(null)
@@ -92,6 +93,8 @@ export default function UsersPage() {
   // Смена и направления существуют только у художников: они участвуют в
   // автораспределении заказов.
   const showDirections = isDesignerRole(role)
+  const percentValid = !showDirections ||
+    (/^\d+$/.test(assignmentPercent) && Number(assignmentPercent) <= 100)
 
   const fetchUsers = useCallback(async () => {
     setLoading(true)
@@ -121,6 +124,7 @@ export default function UsersPage() {
     setRole('MANAGER')
     setScopes([])
     setDirections([])
+    setAssignmentPercent('100')
     setFormError(null)
     setDialogOpen(true)
   }
@@ -134,6 +138,7 @@ export default function UsersPage() {
     setRole(u.role)
     setScopes(u.scopes ?? [])
     setDirections(u.directions ?? [])
+    setAssignmentPercent(String(u.assignmentPercent ?? 100))
     setFormError(null)
     setDialogOpen(true)
   }
@@ -175,10 +180,11 @@ export default function UsersPage() {
     () =>
       username.trim().length >= 3 &&
       name.trim().length >= 1 &&
+      percentValid &&
       // При создании пароль обязателен, при редактировании — опционален.
       (isEditing ? password.length === 0 || password.length >= 6 : password.length >= 6) &&
       !saving,
-    [username, name, password, isEditing, saving],
+    [username, name, password, isEditing, percentValid, saving],
   )
 
   const handleSubmit = async (e: FormEvent) => {
@@ -187,14 +193,16 @@ export default function UsersPage() {
     setSaving(true)
     setFormError(null)
     try {
+      const fields = {
+        username: username.trim(),
+        name: name.trim(),
+        role,
+        scopes,
+        directions: showDirections ? directions : [],
+        assignmentPercent: showDirections ? Number(assignmentPercent) : undefined,
+      }
       if (isEditing && editingUser) {
-        const payload: UpdateUserPayload = {
-          username: username.trim(),
-          name: name.trim(),
-          role,
-          scopes,
-          directions: showDirections ? directions : [],
-        }
+        const payload: UpdateUserPayload = fields
         if (password.length >= 6) {
           payload.password = password
         }
@@ -204,14 +212,7 @@ export default function UsersPage() {
         )
         setUsers((prev) => prev.map((u) => (u.id === data.id ? data : u)))
       } else {
-        const payload: CreateUserPayload = {
-          username: username.trim(),
-          name: name.trim(),
-          password,
-          role,
-          scopes,
-          directions: showDirections ? directions : [],
-        }
+        const payload: CreateUserPayload = { ...fields, password }
         const { data } = await client.post<AdminUser>('/users', payload)
         setUsers((prev) => [...prev, data])
       }
@@ -277,6 +278,7 @@ export default function UsersPage() {
                 {canManageAccounts && <TableCell>Логин</TableCell>}
                 <TableCell>Имя</TableCell>
                 <TableCell>Роль</TableCell>
+                <TableCell align="center">Занятость</TableCell>
                 <TableCell align="center">На смене</TableCell>
                 {canManageAccounts && <TableCell align="right">Действия</TableCell>}
               </TableRow>
@@ -284,14 +286,14 @@ export default function UsersPage() {
             <TableBody>
               {loading && (
                 <TableRow>
-                  <TableCell colSpan={canManageAccounts ? 6 : 4} align="center" sx={{ py: 6 }}>
+                  <TableCell colSpan={canManageAccounts ? 7 : 5} align="center" sx={{ py: 6 }}>
                     <CircularProgress />
                   </TableCell>
                 </TableRow>
               )}
               {!loading && users.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={canManageAccounts ? 6 : 4} align="center" sx={{ py: 6 }}>
+                  <TableCell colSpan={canManageAccounts ? 7 : 5} align="center" sx={{ py: 6 }}>
                     <Typography color="text.secondary">
                       Пользователей пока нет
                     </Typography>
@@ -313,6 +315,9 @@ export default function UsersPage() {
                         color={ROLE_CHIP_COLOR[u.role] ?? 'default'}
                         variant="filled"
                       />
+                    </TableCell>
+                    <TableCell align="center">
+                      {isDesignerRole(u.role) ? `${u.assignmentPercent ?? 100}%` : '—'}
                     </TableCell>
                     <TableCell align="center">
                       {isDesignerRole(u.role) ? (
@@ -522,6 +527,22 @@ export default function UsersPage() {
                     </MenuItem>
                   ))}
                 </TextField>
+              )}
+              {showDirections && (
+                <TextField
+                  label="Занятость"
+                  type="number"
+                  required
+                  fullWidth
+                  value={assignmentPercent}
+                  onChange={(e) => setAssignmentPercent(e.target.value)}
+                  inputProps={{ min: 0, max: 100, step: 1 }}
+                  InputProps={{ endAdornment: <InputAdornment position="end">%</InputAdornment> }}
+                  error={!percentValid}
+                  helperText={percentValid
+                    ? '50% — половина обычной доли заказов. Остаток получают художники со 100%. Если таких нет, заказы делятся пропорционально занятости. При 0% доступно только ручное назначение.'
+                    : 'Введите целое число от 0 до 100.'}
+                />
               )}
             </Stack>
           </DialogContent>

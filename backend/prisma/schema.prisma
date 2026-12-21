@@ -172,6 +172,8 @@ model User {
   // Направления, в которых работает художник. Участие в круге автораспределения
   // требует и совпадения направления, и включённого onShift.
   directions               OrderDirection[]    @default([])
+  // Доля обычной очереди художника. 0 отключает только автоназначение.
+  assignmentPercent        Int                 @default(100)
   // «На смене»: художник включает сам, админ может переключить принудительно.
   // Сбрасывается всем ежедневно в 21:00 по МСК.
   onShift                  Boolean             @default(false)
@@ -514,6 +516,8 @@ model AssignmentCursor {
   designerRole Role
   // Последний художник, получивший заказ в этом круге. null = круг ещё не стартовал.
   lastUserId   Int?
+  // Разница между расчётной и выданной долей заказов по ID художника.
+  balances     Json           @default("{}")
   createdAt    DateTime       @default(now())
   updatedAt    DateTime       @updatedAt
 

@@ -38,6 +38,7 @@ export interface AdminUser {
   directions: OrderDirection[]
   onShift: boolean
   onShiftAt: string | null
+  assignmentPercent: number
   createdAt: string
 }
 
@@ -48,6 +49,7 @@ export interface CreateUserPayload {
   role: UserRole
   scopes?: UserScope[]
   directions?: OrderDirection[]
+  assignmentPercent?: number
 }
 
 export interface UpdateUserPayload {
@@ -57,6 +59,7 @@ export interface UpdateUserPayload {
   role?: UserRole
   scopes?: UserScope[]
   directions?: OrderDirection[]
+  assignmentPercent?: number
 }
 
 export interface UpdateOrderPayload {

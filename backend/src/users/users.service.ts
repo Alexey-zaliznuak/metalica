@@ -23,6 +23,7 @@ export class UsersService {
     role: true,
     scopes: true,
     directions: true,
+    assignmentPercent: true,
     onShift: true,
     onShiftAt: true,
     createdAt: true,
@@ -69,11 +70,15 @@ export class UsersService {
     }
 
     const passwordHash = await bcrypt.hash(dto.password, 10);
+    const role = dto.role ?? Role.MANAGER;
     return this.prisma.user.create({
       data: {
         username,
         name: dto.name.trim(),
-        role: dto.role ?? Role.MANAGER,
+        role,
+        assignmentPercent: UsersService.DESIGNER_ROLES.includes(role)
+          ? dto.assignmentPercent
+          : undefined,
         scopes: this.normalizeScopes(dto.scopes) ?? [],
         directions: this.normalizeDirections(dto.directions) ?? [],
         passwordHash,
@@ -117,10 +122,12 @@ export class UsersService {
       data.directions = this.normalizeDirections(dto.directions) ?? [];
     }
 
-    // Роль сменили на не-художника — круги автораспределения его больше
-    // не касаются, поэтому смену и направления снимаем.
     const nextRole = dto.role ?? existing.role;
-    if (!UsersService.DESIGNER_ROLES.includes(nextRole)) {
+    if (UsersService.DESIGNER_ROLES.includes(nextRole)) {
+      data.assignmentPercent = dto.assignmentPercent;
+    } else {
+      // При уходе из роли художника сбрасываем настройки распределения.
+      data.assignmentPercent = 100;
       data.directions = [];
       if (existing.onShift) {
         data.onShift = false;
