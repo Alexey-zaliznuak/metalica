@@ -22,6 +22,19 @@ test('resolve a single matching dialog and require a sender', () => {
   assert.throws(() => sketchDialog({ id: 8, shopUserId: 9 }, sketchRecipient({ dialogId: 7 })));
 });
 
+test('dialogs.get returns a single dialog in response without a top-level socialId', () => {
+  const who = sketchRecipient({ customer: { vk: { id: '123' } } });
+  const dialog = { id: 8, shopUserId: 9 };
+  const wrap = response => ({ serverDate: '2026-12-23', response });
+  assert.deepEqual(sketchDialog(wrap([dialog]), who), { dialogId: 8, fromUserId: 9 });
+  assert.throws(() => sketchDialog(wrap([]), who));
+  assert.throws(() => sketchDialog(wrap([dialog, { ...dialog, id: 7 }]), who));
+  assert.throws(() => sketchDialog(wrap([{ id: 8 }]), who));
+  assert.throws(() => sketchDialog(wrap([{ ...dialog, socialId: 456 }]), who));
+  assert.throws(() => sketchDialog(wrap([dialog]), sketchRecipient({ dialogId: 7 })));
+  assert.throws(() => sketchDialog({ response: null, ...dialog }, who));
+});
+
 test('queued client uses a multipart photo with empty key and never requeues an uncertain send', async t => {
   const logs = [];
   const api = new BluesalesApiService({

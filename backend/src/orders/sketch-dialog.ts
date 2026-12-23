@@ -27,7 +27,8 @@ export function sketchRecipient(raw: unknown, vkUserId?: string | null) {
 }
 
 export function sketchDialog(response: unknown, recipient: ReturnType<typeof sketchRecipient>) {
-  const result = record(response).result ?? response;
+  const envelope = record(response);
+  const result = 'response' in envelope ? envelope.response : envelope.result ?? response;
   const data = record(result);
   const value = data.dialog ?? data.dialogs ?? result;
   const dialog = record(Array.isArray(value) && value.length === 1 ? value[0] : value);
