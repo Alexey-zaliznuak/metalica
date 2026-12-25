@@ -402,6 +402,10 @@ model Lead {
   // Ссылка на диалог в ВК-группе (переписка сообщество <-> лид)
   vkDialogUrl    String?
   vkUserId       String?
+  telegramUserId String?
+  instagramUserId String?
+  maxUserId      String?
+  whatsAppUserId String?
   // Дата первого контакта клиента в BlueSales
   firstContactAt DateTime?
   // Дата последнего контакта клиента в BlueSales — по ней refresh-loop лидов

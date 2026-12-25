@@ -8,6 +8,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { trackRevisionStatusTransition } from '../orders/revision-status.service';
 import { BluesalesApiService, BluesalesSyncPausedError, BsCustomer, BsOrder, customerPayments } from './bluesales-api.service';
 import { BluesalesInboundSyncService } from './bluesales-inbound-sync';
+import { leadSocialIds } from './social-ids';
 import {
   computeSketchTimestampUpdate,
   isSketchTrackedStatus,
@@ -930,8 +931,9 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
     const managerName = (customer.manager?.fullName ?? '').trim() || null;
     const managerId =
       typeof customer.manager?.id === 'number' ? customer.manager.id : null;
-    const vkUserId = customer.vk?.id ? String(customer.vk.id) : null;
-    const vkDialogUrl = this.buildVkDialogUrl(customer);
+    const socialIds = leadSocialIds(customer);
+    const vkDialogUrl = socialIds.vkUserId === undefined ? undefined
+      : socialIds.vkUserId ? this.buildVkDialogUrl(customer) : null;
     const crmStatus = customer.crmStatus?.name ?? null;
     const firstContactAt = this.extractCustomerFirstContactAt(customer);
     const lastContactAt = this.extractCustomerLastContactAt(customer);
@@ -969,7 +971,7 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
         email,
         managerName,
         managerId,
-        vkUserId,
+        ...socialIds,
         vkDialogUrl,
         firstContactAt,
         lastContactAt,
@@ -987,7 +989,7 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
         email,
         managerName,
         managerId,
-        vkUserId,
+        ...socialIds,
         vkDialogUrl,
         firstContactAt,
         lastContactAt,

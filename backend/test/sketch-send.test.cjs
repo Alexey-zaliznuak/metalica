@@ -13,20 +13,45 @@ const { SketchSendService } = require('../dist/orders/sketch-send.service');
 test('resolve a single matching dialog and require a sender', () => {
   const who = sketchRecipient({ customer: { vk: { id: '123' } } });
   assert.deepEqual(sketchDialog({ result: { dialog: { id: 8, socialId: 123, shopUserId: 9 } } }, who),
-    { dialogId: 8, fromUserId: 9 });
+    { dialogId: 8, fromUserId: 9, confirmed: false });
   assert.throws(() => sketchRecipient({ customer: { id: 123 } }));
-  assert.throws(() => sketchRecipient({ customer: { vk: { id: 456 } } }, '123'));
+  assert.throws(() => sketchRecipient({ customer: { vk: { id: 456 } } }, { vkUserId: '123' }));
   assert.throws(() => sketchDialog({ id: 8 }, who));
   assert.throws(() => sketchDialog({ id: 8, socialId: 456, shopUserId: 9 }, who));
   assert.throws(() => sketchDialog({ dialogs: [{ id: 8, shopUserId: 9 }, { id: 7, shopUserId: 9 }] }, who));
   assert.throws(() => sketchDialog({ id: 8, shopUserId: 9 }, sketchRecipient({ dialogId: 7 })));
 });
 
+test('match the sales channel, preserve exact IDs and reject ambiguous or mismatched recipients', () => {
+  for (const [code, key, field] of [
+    [1, 'vk', 'vkUserId'], [3, 'whatsApp', 'whatsAppUserId'], [5, 'instagram', 'instagramUserId'],
+    [10, 'telegram', 'telegramUserId'], [12, 'max', 'maxUserId'],
+  ]) {
+    const id = code === 5 ? '12345678901234567' : '6598966288';
+    const customer = { id: 42, salesChannel: { code } };
+    const who = sketchRecipient({ customer: { ...customer, [key]: { id } } });
+    assert.equal(who.socialId, id);
+    assert.deepEqual(sketchRecipient({ customer }, { [field]: id }), who);
+    assert.throws(() => sketchRecipient({ customer: { ...customer, [key]: { id } } }, { [field]: '456' }));
+    const dialog = { id: 8, shopUserId: 9, socialId: id, customerId: 42 };
+    assert.equal(sketchDialog([dialog], who).confirmed, true);
+    assert.throws(() => sketchDialog([{ ...dialog, customer: { [key]: { id: '18' } } }], who));
+    assert.throws(() => sketchDialog([{ ...dialog, customerId: 43 }], who));
+    assert.throws(() => sketchDialog([{ ...dialog, salesChannel: { code: 99 } }], who));
+  }
+  const ids = { vkUserId: '123', telegramUserId: '456' };
+  assert.equal(sketchRecipient({ customer: { salesChannel: { code: 10 } } }, ids).socialId, '456');
+  assert.throws(() => sketchRecipient({}, ids));
+  assert.throws(() => sketchRecipient({ customer: { salesChannel: { code: 10 } } }, { vkUserId: '123' }));
+  assert.throws(() => sketchRecipient({ customer: { instagram: { id: Number.MAX_SAFE_INTEGER + 1 } } }));
+  assert.throws(() => sketchRecipient({ customer: { id: 42 } }, { bsCustomerId: 43, vkUserId: '123' }));
+});
+
 test('dialogs.get returns a single dialog in response without a top-level socialId', () => {
   const who = sketchRecipient({ customer: { vk: { id: '123' } } });
   const dialog = { id: 8, shopUserId: 9 };
   const wrap = response => ({ serverDate: '2026-12-23', response });
-  assert.deepEqual(sketchDialog(wrap([dialog]), who), { dialogId: 8, fromUserId: 9 });
+  assert.deepEqual(sketchDialog(wrap([dialog]), who), { dialogId: 8, fromUserId: 9, confirmed: false });
   assert.throws(() => sketchDialog(wrap([]), who));
   assert.throws(() => sketchDialog(wrap([dialog, { ...dialog, id: 7 }]), who));
   assert.throws(() => sketchDialog(wrap([{ id: 8 }]), who));
@@ -96,13 +121,13 @@ test('order chat photo, rotation per status and order, status outbox, stale prev
         });
         const png = await sharp({ create: { width: 10, height: 10, channels: 3, background: 'blue' } }).png().toBuffer();
         const calls = [];
-        let reject = false, changeWhileQueued = false;
+        let reject = false, changeWhileQueued = false, dialogCustomerId;
         const service = new SketchSendService(prisma, orders, { downloadToFile: (_, file) => writeFile(file, png) }, {
           async send(method, data, options) {
             if (changeWhileQueued && method === 'dialogs.sendMessage') await status(other);
             await options.beforeRequest?.();
             calls.push([method, data]);
-            if (method === 'dialogs.get') return { dialogId: 8, shopUserId: 9 };
+            if (method === 'dialogs.get') return { dialogId: 8, shopUserId: 9, customerId: dialogCustomerId };
             return { success: !reject };
           },
         });
@@ -156,6 +181,22 @@ test('order chat photo, rotation per status and order, status outbox, stale prev
         const fresh = await service.preview(...a);
         await assert.rejects(service.send(...a, { ...fresh, message: 'Не отправлять' }, actor), /заново/);
         assert.equal(calls.at(-1)[0], 'dialogs.get');
+        changeWhileQueued = false;
+        const lead = await tx.lead.create({ data: { bsCustomerId: 42001, telegramUserId: '6598966288' } });
+        await tx.lead.create({ data: { bsCustomerId: 42002, vkUserId: '6598966288' } });
+        await tx.order.update({ where: { id: b[0] }, data: { leadId: lead.id } });
+        const changeChannel = (customer) => tx.bluesalesOrderInfo.update({ where: { orderId: b[0] },
+          data: { bsCustomerId: 42001, rawPayload: { customer: { id: 42001, ...customer } } } });
+        await changeChannel({ salesChannel: { code: 10 } });
+        const telegram = await service.preview(...b);
+        await assert.rejects(service.send(...b, telegram, actor), /нескольких соцсетях/);
+        assert.deepEqual(calls.at(-1), ['dialogs.get', { socialId: 6598966288 }]);
+        dialogCustomerId = 42001;
+        await service.send(...b, { ...await service.preview(...b), targetStatusId: null }, actor);
+        assert.equal(calls.at(-1)[0], 'dialogs.sendMessage');
+        await changeChannel({ salesChannel: { code: 5 }, instagram: { id: '12345678901234567' } });
+        await service.send(...b, { ...await service.preview(...b), targetStatusId: null }, actor);
+        assert.deepEqual(calls.at(-2), ['dialogs.get', { socialId: '12345678901234567' }]);
         throw rollback;
       }, { timeout: 15000 }), err => {
         if (err !== rollback) throw err;

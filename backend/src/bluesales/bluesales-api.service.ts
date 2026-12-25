@@ -127,6 +127,10 @@ export interface BsCustomer {
   customFields?: BsCustomField[] | null;
   fullName?: string;
   vk?: BsVkInfo | null;
+  telegram?: { id?: string; name?: string } | null;
+  instagram?: { id?: string; login?: string } | null;
+  max?: { id?: string; name?: string } | null;
+  whatsApp?: { id?: string } | null;
   crmStatus?: BsCrmStatus | null;
   // «Источник» клиента в BlueSales (напр. "avito").
   source?: { id?: number; name?: string } | null;

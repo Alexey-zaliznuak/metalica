@@ -1,8 +1,13 @@
-import { BadRequestException, Controller, Get, Param, Query } from '@nestjs/common';
-import { OrderStatusChangeState } from '@prisma/client';
+import { BadRequestException, Controller, Get, Header, NotFoundException, Param, Query, UseGuards } from '@nestjs/common';
+import { OrderStatusChangeState, Role } from '@prisma/client';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { Roles } from '../auth/roles.decorator';
+import { RolesGuard } from '../auth/roles.guard';
+import { leadSocialIds, socialIdSelect } from './social-ids';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   BluesalesApiService,
+  BsCustomer,
   BsOrder,
   BsRequestPriority,
 } from './bluesales-api.service';
@@ -45,6 +50,29 @@ export class BluesalesDiagController {
       internalNumber: order.internalNumber ?? null,
       customerId: order.customer?.id ?? null,
       customerCrmStatus: order.customer?.crmStatus?.name ?? null,
+    };
+  }
+
+  @Get('order/:key/social-ids')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(Role.ADMIN)
+  @Header('Cache-Control', 'no-store')
+  async socialIds(@Param('key') key: string) {
+    const order = await this.findOrder(key);
+    const info = order?.bluesalesInfo;
+    if (!order || !info?.bsCustomerId) throw new NotFoundException('Клиент BlueSales не найден');
+    const lead = order.leadId ? await this.prisma.lead.findUnique({
+      where: { id: order.leadId }, select: { bsCustomerId: true, ...socialIdSelect },
+    }) : null;
+    const customers = await this.api.getCustomersByIds([info.bsCustomerId], 'interactive');
+    const describe = (customer?: BsCustomer | null) => customer ? {
+      bsCustomerId: customer.id, channelCode: customer.salesChannel?.code, ...leadSocialIds(customer),
+    } : null;
+    return {
+      orderNumber: order.orderNumber,
+      orderCustomer: describe((info.rawPayload as BsOrder | null)?.customer),
+      lead,
+      liveCustomer: describe(customers.find(c => c.id === info.bsCustomerId)),
     };
   }
 

@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import sharp from 'sharp';
 import { AuthUser } from '../auth/current-user.decorator';
 import { BluesalesApiService, BluesalesRejectedError } from '../bluesales/bluesales-api.service';
+import { socialChannels, socialIdSelect } from '../bluesales/social-ids';
 import { PrismaService } from '../prisma/prisma.service';
 import { isPreviewCandidate, PREVIEW_SIZES } from '../storage/image-preview';
 import { StorageService } from '../storage/storage.service';
@@ -78,7 +79,7 @@ export class SketchSendService {
         filename: true, mimeType: true, objectKey: true, previewKey: true,
         message: { select: { order: { select: {
           source: true,
-          lead: { select: { vkUserId: true, bsCustomerId: true } },
+          lead: { select: { ...socialIdSelect, bsCustomerId: true } },
           bluesalesInfo: { select: { orderStatusId: true, bsCustomerId: true, rawPayload: true } },
         } } } },
       },
@@ -94,7 +95,9 @@ export class SketchSendService {
     if (info.bsCustomerId && order.lead?.bsCustomerId && info.bsCustomerId !== order.lead.bsCustomerId) {
       throw new BadRequestException('Клиент заказа не совпадает с привязанным лидом');
     }
-    const recipient = sketchRecipient(info.rawPayload, order.lead?.vkUserId);
+    const recipient = sketchRecipient(info.rawPayload, {
+      ...order.lead, bsCustomerId: info.bsCustomerId ?? order.lead?.bsCustomerId,
+    });
     const sourceStatusId = info.orderStatusId ?? 0;
     // Проверяем получателя из БД, не принимаем от браузера адрес для отправки.
     const previewId = (revision: number) => createHash('sha256').update(JSON.stringify([
@@ -174,11 +177,22 @@ export class SketchSendService {
       const photo = await this.photo(attachment).catch(() => {
         throw new BadRequestException('Не удалось подготовить фото для отправки');
       });
-      const lookup = recipient.dialogId ? { dialogId: recipient.dialogId } : { socialId: recipient.socialId };
+      const numericId = Number(recipient.socialId);
+      const lookup = recipient.dialogId ? { dialogId: recipient.dialogId }
+        : { socialId: Number.isSafeInteger(numericId) ? numericId : recipient.socialId };
       const result = await this.api.send('dialogs.get', lookup, 'interactive').catch(() => {
         throw new BadGatewayException('Не удалось получить диалог BlueSales. Сообщение не отправлено.');
       });
       const dialog = sketchDialog(result, recipient);
+      // Some dialogs.get responses contain only the dialog and sender. A numeric
+      // socialId alone may refer to different customers on different networks.
+      if (!dialog.confirmed && recipient.socialId && await this.prisma.lead.findFirst({
+        where: { OR: socialChannels.filter(c => c.code !== recipient.channelCode)
+          .map(c => ({ [c.field]: recipient.socialId })) },
+        select: { id: true },
+      })) {
+        throw new BadRequestException('Этот ID встречается в нескольких соцсетях. BlueSales не подтвердил канал или клиента.');
+      }
       const beforeRequest = async () => {
         const current = await this.context(orderId, attachmentId);
         if (current.previewId(revision) !== dto.previewId || !await counters.count({

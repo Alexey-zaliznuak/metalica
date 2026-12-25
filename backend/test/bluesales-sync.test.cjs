@@ -17,6 +17,54 @@ function syncService() {
   return service;
 }
 
+test('sync keeps BlueSales network IDs as strings and preserves omitted accounts', async () => {
+  const service = syncService();
+  const calls = [];
+  service.prisma = {
+    lead: {
+      findUnique: async () => null,
+      upsert: async args => { calls.push(args); return { id: 1 }; },
+    },
+    $executeRaw: async () => 0,
+  };
+  await service.upsertLead({
+    id: 42, vk: { id: '123', messagesGroupId: '4' }, telegram: { id: 6598966288 },
+    instagram: { id: '12345678901234567' }, max: { id: '456' }, whatsApp: { id: '71234567890' },
+  }, false);
+  for (const data of [calls[0].create, calls[0].update]) {
+    assert.equal(data.vkUserId, '123');
+    assert.equal(data.vkDialogUrl, 'https://vk.com/gim4?sel=123');
+    assert.equal(data.telegramUserId, '6598966288');
+    assert.equal(data.instagramUserId, '12345678901234567');
+    assert.equal(data.maxUserId, '456');
+    assert.equal(data.whatsAppUserId, '71234567890');
+  }
+  await service.upsertLead({ id: 42, max: null, telegram: { id: '789' } }, false);
+  assert.equal(calls[1].update.maxUserId, null);
+  assert.equal(calls[1].update.telegramUserId, '789');
+  assert.equal(calls[1].update.instagramUserId, undefined);
+  assert.equal(calls[1].update.vkUserId, undefined);
+  assert.equal(calls[1].update.vkDialogUrl, undefined);
+});
+
+test('social ID diagnostics compare only this customer and omit raw personal data', async () => {
+  const { BluesalesDiagController } = require('../dist/bluesales/bluesales-diag.controller');
+  const diag = new BluesalesDiagController({
+    order: { findFirst: async () => ({ orderNumber: '55', leadId: 7, bluesalesInfo: {
+      bsCustomerId: 42, rawPayload: { customer: { id: 42, phone: 'secret', telegram: { id: '123' } } },
+    } }) },
+    lead: { findUnique: async () => ({ bsCustomerId: 42, telegramUserId: '123' }) },
+  }, { getCustomersByIds: async ids => {
+    assert.deepEqual(ids, [42]);
+    return [{ id: 43 }, { id: 42, telegram: { id: '456', name: 'secret' }, comments: 'secret' }];
+  } });
+  const data = await diag.socialIds('55');
+  assert.equal(data.orderCustomer.telegramUserId, '123');
+  assert.equal(data.lead.telegramUserId, '123');
+  assert.equal(data.liveCustomer.telegramUserId, '456');
+  assert.doesNotMatch(JSON.stringify(data), /secret/);
+});
+
 test('Moscow schedule keeps all syncs enabled and changes the multiplier at each boundary', () => {
   for (const [time, phase, enabled, multiplier] of [
     ['00:59:59.999', 'night', true, 3],

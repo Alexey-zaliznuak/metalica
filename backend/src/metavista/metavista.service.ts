@@ -12,6 +12,7 @@ import { EurRateService } from './eur-rate.service';
 import { buildBsOrder } from './metavista-payload';
 import { selectMappedOrder } from './metavista-catalog';
 import { BluesalesSyncService } from '../bluesales/bluesales-sync.service';
+import { leadSocialIds } from '../bluesales/social-ids';
 import { BsCustomer, BluesalesInvalidResponseError, BluesalesResponseDetails } from '../bluesales/bluesales-api.service';
 
 interface ExportTrace {
@@ -364,9 +365,10 @@ export class MetavistaService implements OnModuleInit {
     await this.assertLock();
     trace.stage = 'customer.tag';
     await this.bs.ensureTag(customer, tagId);
+    const socialIds = leadSocialIds(customer);
     const lead = await this.prisma.lead.upsert({ where: { bsCustomerId: customer.id },
-      create: { bsCustomerId: customer.id, fullName: customer.fullName, tags: { connect: { bsTagId: String(tagId) } } },
-      update: { tags: { connect: { bsTagId: String(tagId) } } },
+      create: { bsCustomerId: customer.id, fullName: customer.fullName, ...socialIds, tags: { connect: { bsTagId: String(tagId) } } },
+      update: { ...socialIds, tags: { connect: { bsTagId: String(tagId) } } },
     });
     await this.prisma.order.update({ where: { id: row.orderId }, data: { leadId: lead.id } });
     trace.stage = 'orders.lookup';
