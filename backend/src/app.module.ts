@@ -15,6 +15,7 @@ import { NotificationsModule } from './notifications/notifications.module';
 import { AssignmentModule } from './assignment/assignment.module';
 import { MetavistaModule } from './metavista/metavista.module';
 import { PaymentsModule } from './payments/payments.module';
+import { McpModule } from './mcp/mcp.module';
 
 @Module({
   imports: [
@@ -34,6 +35,7 @@ import { PaymentsModule } from './payments/payments.module';
     AssignmentModule,
     MetavistaModule,
     PaymentsModule,
+    McpModule,
   ],
 })
 export class AppModule {}

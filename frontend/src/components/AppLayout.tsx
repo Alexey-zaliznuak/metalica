@@ -10,6 +10,7 @@ import LogoutIcon from '@mui/icons-material/Logout'
 import LowPriorityIcon from '@mui/icons-material/LowPriority'
 import SendIcon from '@mui/icons-material/Send'
 import MenuBookIcon from '@mui/icons-material/MenuBook'
+import ExtensionIcon from '@mui/icons-material/Extension'
 import MenuIcon from '@mui/icons-material/Menu'
 import NotificationsActiveIcon from '@mui/icons-material/NotificationsActive'
 import {
@@ -84,6 +85,7 @@ const NAV_ITEMS: NavItem[] = [
       { to: '/dictionary/statuses', icon: <LowPriorityIcon />, label: 'Статусы' },
       { to: '/dictionary/orders', icon: <ListAltIcon />, label: 'Заказы' },
       { to: '/dictionary/sketches', icon: <SendIcon />, label: 'Отправка эскизов' },
+      { to: '/dictionary/mcp', icon: <ExtensionIcon />, label: 'MCP' },
     ],
   },
 ]

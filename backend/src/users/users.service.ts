@@ -139,11 +139,16 @@ export class UsersService {
       data.passwordHash = await bcrypt.hash(dto.password, 10);
     }
 
-    return this.prisma.user.update({
+    const update = this.prisma.user.update({
       where: { id, deletedAt: null },
       data,
       select: this.userListSelect,
     });
+    if (dto.role !== undefined && dto.role !== Role.ADMIN) {
+      const [user] = await this.prisma.$transaction([update, this.prisma.mcpKey.deleteMany({ where: { userId: id } })]);
+      return user;
+    }
+    return update;
   }
 
   async remove(id: number, actorId: number) {
@@ -172,6 +177,7 @@ export class UsersService {
       });
       await tx.chatMember.deleteMany({ where: { userId: id } });
       await tx.userOrderStatusNotification.deleteMany({ where: { userId: id } });
+      await tx.mcpKey.deleteMany({ where: { userId: id } });
     });
     this.gateway.disconnectUser(id);
   }

@@ -435,8 +435,8 @@ export class BluesalesApiService {
     }
 
     const requestBody = data instanceof FormData ? data : JSON.stringify(data ?? null);
-    const privateDialog = method.startsWith('dialogs.');
-    const requestDescription = privateDialog || typeof requestBody !== 'string'
+    const sensitive = method.startsWith('dialogs.') || label === 'mcp';
+    const requestDescription = sensitive || typeof requestBody !== 'string'
       ? '[скрыто]' : this.describeRequest(method, data, label, requestBody);
     // Таймаут на HTTP-запрос: без него зависший fetch держал бы очередь вечно.
     const controller = new AbortController();
@@ -503,7 +503,7 @@ export class BluesalesApiService {
     } catch {
       const error = new BluesalesInvalidResponseError({ method, status: responseStatus,
         contentType: this.truncateLogValue(responseType, 100), redirected,
-        path: this.truncateLogValue(responsePath, 120), bodyChars: text.length, body: privateDialog ? '[скрыто]' : this.responseSummary(text) },
+        path: this.truncateLogValue(responsePath, 120), bodyChars: text.length, body: sensitive ? '[скрыто]' : this.responseSummary(text) },
         label === 'metavista' ? requestDescription : undefined);
       this.logger.error(
         `BlueSales ${method}: invalid JSON; label=${label}; attempt=${attempt}; request=${requestDescription}; response=${JSON.stringify(error.responseDetails)}`,
@@ -531,7 +531,7 @@ export class BluesalesApiService {
           : `HTTP ${responseStatus}`;
       this.logger.error(
         `BlueSales ${method}: API error; label=${label}; status=${responseStatus}; attempt=${attempt}; ` +
-          `request=${requestDescription}; response=${privateDialog ? '[скрыто]' : this.truncateLogValue(text)}`,
+          `request=${requestDescription}; response=${sensitive ? '[скрыто]' : this.truncateLogValue(text)}`,
       );
 
       // Транзиентная ошибка = временная конкуренция за org-lock/сессию BlueSales,
@@ -629,7 +629,7 @@ export class BluesalesApiService {
     // Интерактивные запросы не теряем: при транзиентной ошибке возвращаем их
     // обратно в очередь (с приоритетом) до исчерпания лимита повторов.
     // После обрыва связи сообщение уже могло дойти до клиента.
-    if (priority !== 'interactive' || method === 'dialogs.sendMessage') {
+    if (priority !== 'interactive' || method === 'dialogs.sendMessage' || (label === 'mcp' && !method.endsWith('.get'))) {
       return dispatch();
     }
     return this.dispatchWithRequeue(dispatch, method);

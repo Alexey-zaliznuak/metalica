@@ -22,6 +22,7 @@ import ChatThreadPage from './pages/ChatThreadPage'
 import OrderStatusesPage from './pages/OrderStatusesPage'
 import OrderLookupPage from './pages/OrderLookupPage'
 import SketchTemplatesPage from './pages/SketchTemplatesPage'
+import McpPage from './pages/McpPage'
 import NotificationsPage from './pages/NotificationsPage'
 import NotificationBellHost from './components/NotificationBellHost'
 import { NotificationsProvider } from './notifications/NotificationsContext'
@@ -154,6 +155,10 @@ function App() {
                   </AppLayout>
                 </ProtectedRoute>
               }
+            />
+            <Route
+              path="/dictionary/mcp"
+              element={<ProtectedRoute requireAdmin><AppLayout><McpPage /></AppLayout></ProtectedRoute>}
             />
             <Route
               path="/dictionary/sketches"

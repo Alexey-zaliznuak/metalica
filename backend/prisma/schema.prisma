@@ -163,7 +163,28 @@ enum NotificationType {
   ORDER_STATUS
 }
 
+model McpKey {
+  userId      Int       @id
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  digest      String    @unique
+  suffix      String
+  allowDelete Boolean   @default(false)
+  createdAt   DateTime  @default(now())
+  lastUsedAt  DateTime?
+}
+
+// Reserve before a non-idempotent BlueSales call. A missing result after a
+// timeout must be reconciled, never blindly retried.
+model McpCreation {
+  key         String   @id
+  fingerprint String
+  userId      Int
+  resultId    Int?
+  createdAt   DateTime @default(now())
+}
+
 model User {
+  mcpKey                   McpKey?
   id                       Int                 @id @default(autoincrement())
   username                 String              @unique
   name                     String

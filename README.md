@@ -1,5 +1,10 @@
 # Металлика — заказы и правки
 
+## MCP для внешнего агента
+
+Администратор выпускает персональный ключ в разделе «Справочник → MCP».
+[Подключение, примеры вызовов и ограничения BlueSales](backend/docs/mcp.md).
+
 ## Импорт Metavista → CRM → BlueSales
 
 В `.env` нужны `DATABASE_URL`, `METAVISTA_API_KEY` и `METAVISTA_ENABLED`.
