@@ -1,3 +1,4 @@
+import { parseBluesalesDate } from './bluesales-date';
 import { BadRequestException, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
@@ -1134,7 +1135,7 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
     if (!this.inboundSyncEnabled) return;
     const orderNumber = this.resolveOrderNumber(bsOrder);
     const title = `Заказ номер ${orderNumber}`;
-    const bsCreatedAt = this.parseDate(bsOrder.date);
+    const bsCreatedAt = parseBluesalesDate(bsOrder.date);
     const crm = bsOrder.customer?.crmStatus ?? null;
 
     // Менеджер ведения — менеджер клиента в BlueSales.
@@ -1782,7 +1783,7 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
       customer['createdAt'],
       customer['creationDate'],
     );
-    return this.parseDate(value);
+    return parseBluesalesDate(value);
   }
 
   private extractCustomerLastContactAt(customer: BsCustomer): Date | null {
@@ -1792,7 +1793,7 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
       customer['lastContactAt'],
       customer['lastActivityDate'],
     );
-    return this.parseDate(value);
+    return parseBluesalesDate(value);
   }
 
   /**
@@ -1911,23 +1912,6 @@ export class BluesalesSyncService implements OnModuleInit, OnModuleDestroy {
       : this.vkGroupId || null;
     if (!groupId) return null;
     return `https://vk.com/gim${groupId}?sel=${userId}`;
-  }
-
-  /** BlueSales отдаёт даты как "DD.MM.YYYY" (опц. " HH:mm:ss"). */
-  private parseDate(value?: string | null): Date | null {
-    if (!value) return null;
-    const match = value.match(
-      /^(\d{2})\.(\d{2})\.(\d{4})(?:\s+(\d{2}):(\d{2})(?::(\d{2}))?)?$/,
-    );
-    if (match) {
-      const [, dd, mm, yyyy, hh = '0', min = '0', ss = '0'] = match;
-      const parsed = new Date(
-        Date.UTC(Number(yyyy), Number(mm) - 1, Number(dd), Number(hh), Number(min), Number(ss)),
-      );
-      return Number.isNaN(parsed.getTime()) ? null : parsed;
-    }
-    const fallback = new Date(value);
-    return Number.isNaN(fallback.getTime()) ? null : fallback;
   }
 
   private sleep(ms: number): Promise<void> {

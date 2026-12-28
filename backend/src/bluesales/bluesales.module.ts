@@ -1,3 +1,4 @@
+import { MessengerOrdersController } from './messenger-orders.controller';
 import { Module } from '@nestjs/common';
 import { AssignmentModule } from '../assignment/assignment.module';
 import { NotificationsModule } from '../notifications/notifications.module';
@@ -13,7 +14,7 @@ import { BluesalesInboundSyncService } from './bluesales-inbound-sync';
 
 @Module({
   imports: [AssignmentModule, NotificationsModule],
-  controllers: [BluesalesController, CustomerTagsController, BluesalesDiagController, DevMetricsController],
+  controllers: [BluesalesController, MessengerOrdersController, CustomerTagsController, BluesalesDiagController, DevMetricsController],
   providers: [BluesalesApiService, BluesalesSyncService, BluesalesArchiveService, BluesalesMetricsService, BluesalesInboundSyncService],
   exports: [BluesalesApiService, BluesalesSyncService, BluesalesInboundSyncService],
 })
