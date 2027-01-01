@@ -6,11 +6,11 @@ import type { PrismaService } from '../prisma/prisma.service';
 import { McpBluesales } from './bluesales';
 import { editCart, readCart } from './cart';
 import { catalogUnavailable, GoodsPage, liveProducts } from './catalog';
-import { McpProblem, validId, verifyFields } from './helpers';
+import { McpProblem, normalizedName, selectReference, validId, verifyFields } from './helpers';
 import type { McpActor } from './mcp-key';
 import { McpPayments } from './payments';
-import { historicalProducts, listReference } from './reference';
-import type { CartChange, CustomerInput, Identity, OrderInput, OrderPatch, Page, Reference } from './tools';
+import { historicalProducts, listReference, McpReferences } from './reference';
+import type { CartChange, CustomerInput, Identity, OrderInput, OrderPatch, Page, Reference, RefInput } from './tools';
 
 function requireFields(fields: object) {
   if (!Object.keys(fields).length) throw new McpProblem('INVALID_INPUT', 'Нет полей для изменения.');
@@ -18,6 +18,7 @@ function requireFields(fields: object) {
 
 export class McpSession extends McpBluesales {
   readonly payments: McpPayments;
+  private readonly refs = new McpReferences(this.db);
 
   constructor(db: PrismaService, api: BluesalesApiService, sync: BluesalesSyncService,
     actor: McpActor, checkKey: () => Promise<void>, payments: PaymentsService) {
@@ -47,8 +48,19 @@ export class McpSession extends McpBluesales {
     return this.addCustomer(identity, fields);
   }
 
+  private async customerFields(input: Partial<CustomerInput>) {
+    const fields = { ...input };
+    if (fields.crmStatus) fields.crmStatus = await this.refs.named('customerStatuses', fields.crmStatus);
+    if (fields.source) fields.source = await this.refs.named('sources', fields.source);
+    if (fields.salesChannel) fields.salesChannel = await this.refs.named('salesChannels', fields.salesChannel);
+    if (fields.country) fields.country = await this.refs.named('countries', fields.country);
+    if (fields.manager) fields.manager = { id: await this.refs.id('managers', fields.manager) };
+    if (fields.customFields) fields.customFields = await this.refs.fields('customerFields', fields.customFields);
+    return fields;
+  }
+
   private async addCustomer({ channel, userId }: Identity, fields: CustomerInput) {
-    const data = { ...fields, [channel]: { id: userId } };
+    const data = { ...await this.customerFields(fields), [channel]: { id: userId } };
     const result = await this.createOnce('customer:' + channel + ':' + userId, 'customers.add', data);
     const customer = await this.getCustomer(result.id);
     if (socialId(customer[channel]?.id) !== userId) {
@@ -62,8 +74,9 @@ export class McpSession extends McpBluesales {
   async updateCustomer(id: number, fields: Partial<CustomerInput>) {
     requireFields(fields);
     await this.getCustomer(id);
-    const customer = await this.writeCustomer(id, fields);
-    verifyFields(customer, fields);
+    const patch = await this.customerFields(fields);
+    const customer = await this.writeCustomer(id, patch);
+    verifyFields(customer, patch);
     return customer;
   }
 
@@ -74,17 +87,8 @@ export class McpSession extends McpBluesales {
     return updated;
   }
 
-  private async lookupTag(name: string) {
-    const rows = await this.db.bluesalesTag.findMany({ where: { name: { equals: name, mode: 'insensitive' } }, take: 2 });
-    if (rows.length > 1) throw new McpProblem('AMBIGUOUS', 'Несколько одноимённых тегов: ' + name);
-    if (!rows.length) return null;
-    const id = Number(rows[0].bsTagId);
-    if (!validId(id)) throw new McpProblem('INVALID_TAG', 'Некорректный ID тега.');
-    return { id, name: rows[0].name };
-  }
-
   async createTag(name: string) {
-    const tag = await this.lookupTag(name);
+    const tag = await this.refs.find('tags', { name });
     if (tag) return { created: false, tag };
     const result = await this.send<BsTag>('tags.add', { name, addToBeginning: false });
     if (!validId(result?.id)) throw new McpProblem('UNKNOWN_RESULT', 'BlueSales не вернул ID тега. Проверьте справочник перед повтором.');
@@ -93,15 +97,11 @@ export class McpSession extends McpBluesales {
     return { created: true, tag: { name, id: result.id } };
   }
 
-  async tags(id: number, add: string[], remove: string[]) {
+  async tags(id: number, add: RefInput[], remove: RefInput[]) {
     if (!add.length && !remove.length) throw new McpProblem('INVALID_INPUT', 'Укажите add или remove.');
-    const resolveNames = async (names: string[]) => Promise.all(names.map(async name => {
-      const tag = await this.lookupTag(name);
-      if (!tag) throw new McpProblem('NOT_FOUND', 'Тег не найден: ' + name);
-      return tag.id;
-    }));
-    const added = await resolveNames(add);
-    const removed = await resolveNames(remove);
+    const resolveTags = (tags: RefInput[]) => Promise.all(tags.map(tag => this.refs.id('tags', tag)));
+    const added = await resolveTags(add);
+    const removed = await resolveTags(remove);
     if (added.some(i => removed.includes(i))) throw new McpProblem('INVALID_INPUT', 'Один тег указан и в add, и в remove.');
     const before = await this.getCustomer(id);
     const current = tagIds(before);
@@ -135,8 +135,10 @@ export class McpSession extends McpBluesales {
   async ensure(identity: Identity, fields: OrderInput, newCustomer?: CustomerInput) {
     let customer = await this.resolve(identity);
     let customerCreated = false;
+    let prepared: OrderInput | undefined;
     if (!customer) {
       if (!newCustomer) throw new McpProblem('NOT_FOUND', 'Клиент не найден. Укажите newCustomer для создания.');
+      prepared = await this.orderFields(fields);
       const result = await this.addCustomer(identity, newCustomer);
       customer = result.customer;
       customerCreated = result.created;
@@ -144,12 +146,21 @@ export class McpSession extends McpBluesales {
     const customerId = customer.id!;
     const last = await this.latest(customerId);
     if (last) return { customerId, customerCreated, created: false, order: last };
-    return { customerId, customerCreated, ...await this.addOrder(customerId, 'first:' + customerId, fields) };
+    const order = prepared ?? await this.orderFields(fields);
+    return { customerId, customerCreated, ...await this.addOrder(customerId, 'first:' + customerId, order) };
   }
 
   async createOrder(customerId: number, requestId: string, fields: OrderInput) {
     await this.getCustomer(customerId);
-    return this.addOrder(customerId, 'order:' + customerId + ':' + requestId, fields);
+    return this.addOrder(customerId, 'order:' + customerId + ':' + requestId, await this.orderFields(fields));
+  }
+
+  private async orderFields(input: OrderInput) {
+    const fields = { ...input, orderStatus: await this.refs.named('orderStatuses', input.orderStatus) };
+    if (fields.manager) fields.manager = { id: await this.refs.id('managers', fields.manager) };
+    if (fields.customFields) fields.customFields = await this.refs.fields('orderFields', fields.customFields);
+    if (fields.goodsPositions) fields.goodsPositions = await Promise.all(fields.goodsPositions.map(row => this.position(row)));
+    return fields;
   }
 
   private async addOrder(customerId: number, key: string, fields: OrderInput) {
@@ -180,13 +191,27 @@ export class McpSession extends McpBluesales {
         throw new McpProblem('CONFLICT', 'Сохраните служебную строку Metavista в комментарии.');
       }
     }
-    return this.writeOrder(before, fields);
+    const patch = { ...fields };
+    if (fields.manager) patch.manager = { id: await this.refs.id('managers', fields.manager) };
+    if (fields.paymentType) patch.paymentType = { id: await this.refs.id('paymentTypes', fields.paymentType) };
+    if (fields.customFieldValue) patch.customFieldValue = await this.refs.field('orderFields', fields.customFieldValue);
+    return this.writeOrder(before, patch);
   }
 
-  async status(id: number, statusId: number, expected?: number) {
+  async status(input: { orderId: number; statusId?: number; statusName?: string; expectedStatusId?: number; expectedStatusName?: string }) {
+    const { orderId: id, expectedStatusId, expectedStatusName } = input;
+    const target = selectReference(input.statusId, input.statusName, 'status');
+    const expected = expectedStatusId !== undefined || expectedStatusName !== undefined
+      ? selectReference(expectedStatusId, expectedStatusName, 'expectedStatus') : undefined;
+    const statusId = await this.refs.id('orderStatuses', target);
     const before = await this.getOrder(id);
-    if (expected !== undefined && before.orderStatus?.id !== expected) {
-      throw new McpProblem('CONFLICT', 'Статус изменился. Перечитайте заказ.');
+    if (expected) {
+      const current = before.orderStatus;
+      const expectedId = expected.id ?? (await this.refs.find('orderStatuses', expected))?.id;
+      const matches = expectedId !== undefined && current?.id !== undefined
+        ? expectedId === current.id
+        : expected.name && current?.name && normalizedName(expected.name) === normalizedName(current.name);
+      if (!matches) throw new McpProblem('CONFLICT', 'Статус изменился. Перечитайте заказ.');
     }
     const pending = await this.db.orderStatusChange.count({ where: {
       order: { bluesalesInfo: { bsOrderId: id } }, state: { in: ['PENDING', 'PROCESSING', 'RETRY'] },
@@ -209,31 +234,52 @@ export class McpSession extends McpBluesales {
     return readCart(await this.getOrder(id));
   }
 
-  async addProduct(input: { orderId: number; version: string; productId: number; quantity: number; size?: string; price?: number }) {
-    const { orderId, version, productId, quantity, size } = input;
-    let price = input.price;
-    if (price === undefined) {
-      const { items, hasMore } = await liveProducts(this.catalogPage, { productId, offset: 0, limit: 500 })
-        .catch(error => {
-          if (!catalogUnavailable(error)) throw error;
-          throw new McpProblem('PRICE_REQUIRED', 'Каталог BlueSales недоступен. Уточните цену за единицу и передайте price.');
-        });
-      if (hasMore) throw new McpProblem('INCOMPLETE_RESPONSE', 'Не удалось однозначно определить цену товара.');
-      if (!items.length) throw new McpProblem('NOT_FOUND', 'Товар не найден в BlueSales.');
-      const matching = size ? items.filter(p => !p.size || p.size === size) : items;
-      if (matching.length !== 1 || (!size && matching[0].size)) {
-        throw new McpProblem('AMBIGUOUS', 'Уточните вариант товара и размер size.');
-      }
-      if (matching[0].price === null) throw new McpProblem('PRICE_REQUIRED', 'У товара нет цены. Уточните её и передайте price.');
-      price = matching[0].price;
+  private async product(ref: RefInput, size?: string, price?: number) {
+    if ('id' in ref && price !== undefined) return { goods: ref, price };
+    let page: Awaited<ReturnType<typeof liveProducts>>;
+    try {
+      const filter = 'id' in ref ? { productId: ref.id } : { productName: ref.name };
+      page = await liveProducts(this.catalogPage, { ...filter, offset: 0, limit: 500 });
+    } catch (error) {
+      if (!catalogUnavailable(error)) throw error;
+      if (price !== undefined) return { goods: { id: await this.refs.id('goods', ref) }, price };
+      throw new McpProblem('PRICE_REQUIRED', 'Каталог BlueSales недоступен. Уточните цену за единицу и передайте price.');
     }
+    if (page.hasMore) throw new McpProblem('INCOMPLETE_RESPONSE', 'Не удалось прочитать весь каталог. Укажите productId и цену.');
+    if (!page.items.length) throw new McpProblem('NOT_FOUND', 'Товар не найден в BlueSales.');
+    const matching = size ? page.items.filter(p => !p.size || p.size === size) : page.items;
+    if (matching.length !== 1 || (!size && matching[0].size)) {
+      throw new McpProblem('AMBIGUOUS', 'Уточните productId и размер size.', { candidates: page.items.slice(0, 20) });
+    }
+    const unitPrice = price ?? matching[0].price;
+    if (unitPrice === null) throw new McpProblem('PRICE_REQUIRED', 'У товара нет цены. Уточните её и передайте price.');
+    return { goods: { id: matching[0].id }, price: unitPrice };
+  }
+
+  async addProduct(input: { orderId: number; version: string; productId?: number; productName?: string; quantity: number; size?: string; price?: number }) {
+    const { orderId, version, quantity, size } = input;
+    const ref = selectReference(input.productId, input.productName, 'product');
+    const product = await this.product(ref, size, input.price);
     return this.changeCart(orderId, version, {
-      action: 'add', position: { goods: { id: productId }, price, quantity, size },
+      action: 'add', position: { ...product, quantity, size },
     });
+  }
+
+  private async position(input: NonNullable<OrderInput['goodsPositions']>[number]) {
+    const row = { ...input };
+    // Keep the native name form stable for create_order retries after the first sync.
+    if ('name' in row.goods) row.goods = await this.refs.named('goods', row.goods);
+    if (row.customFields) row.customFields = await this.refs.fields('positionFields', row.customFields);
+    return row;
   }
 
   async changeCart(id: number, version: string, change: CartChange) {
     const before = await this.getOrder(id);
+    if (change.action === 'add') change.position = await this.position(change.position);
+    if (change.action === 'replace') change.positions = await Promise.all(change.positions.map(row => this.position(row)));
+    if (change.action === 'update' && change.fields.customFields) {
+      change.fields.customFields = await this.refs.fields('positionFields', change.fields.customFields);
+    }
     const goodsPositions = editCart(before, version, change);
     return readCart(await this.writeOrder(before, { goodsPositions }));
   }

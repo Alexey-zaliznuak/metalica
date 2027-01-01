@@ -1,5 +1,5 @@
 import type { BsOrder } from '../bluesales/bluesales-api.service';
-import { fingerprint, McpProblem, summary, validId } from './helpers';
+import { fingerprint, McpProblem, normalizedName, summary, validId } from './helpers';
 import type { CartChange } from './tools';
 
 interface Line {
@@ -35,7 +35,18 @@ export function editCart(order: BsOrder, version: string, change: CartChange) {
     if (lines.length >= 100) throw new McpProblem('LIMIT', 'В корзине уже 100 позиций.');
     return [...lines, change.position];
   }
-  const index = lines.findIndex(line => line.id === change.lineId);
+  const { lineId, productId, productName } = change;
+  if ([lineId, productId, productName].filter(v => v !== undefined).length !== 1) {
+    throw new McpProblem('INVALID_INPUT', 'Укажите только одно из lineId, productId, productName.');
+  }
+  const matching = cart.lines.filter(line => lineId !== undefined ? line.lineId === lineId
+    : productId !== undefined ? line.goods.id === productId
+    : normalizedName(line.goods.name ?? '') === normalizedName(productName!));
+  if (matching.length > 1) {
+    throw new McpProblem('AMBIGUOUS', 'В корзине несколько таких позиций. Укажите lineId.',
+      { candidates: matching.map(({ lineId, goods, size }) => ({ lineId, productId: goods.id, name: goods.name, size })) });
+  }
+  const index = lines.findIndex(line => line.id === matching[0]?.lineId);
   if (index < 0) throw new McpProblem('NOT_FOUND', 'Строка корзины не найдена.');
   if (change.action === 'remove') lines.splice(index, 1);
   else {

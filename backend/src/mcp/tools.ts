@@ -1,12 +1,15 @@
 import { z } from 'zod';
+import { normalizedName } from './helpers';
 import type { McpSession } from './session';
 
 const id = z.int().positive().max(2147483647);
 const name = z.string().trim().min(1).max(250);
 const note = z.string().max(8000);
 const amount = z.number().min(0).max(1e9).multipleOf(0.01);
-const named = z.strictObject({ name });
-const identified = z.strictObject({ id });
+const ref = z.union([id, name, z.strictObject({ id }), z.strictObject({ name })])
+  .describe('ID числом или точное название строкой. Можно также передать объект с id или name.')
+  .transform(v => typeof v === 'number' ? { id: v } : typeof v === 'string' ? { name: v } : v);
+export type RefInput = z.infer<typeof ref>;
 const social = {
   channel: z.enum(['max', 'instagram', 'telegram', 'vk']),
   userId: z.string().regex(/^[1-9]\d{0,31}$/).describe('Числовой ID в мессенджере. Передавать строкой, без @.'),
@@ -17,51 +20,65 @@ const requestId = z.string().regex(/^[a-zA-Z0-9._:-]{1,100}$/).describe('Уни�
 const version = z.string().regex(/^[a-f0-9]{64}$/).describe('Текущая версия корзины из get_cart');
 const quantity = z.int().min(1).max(100000);
 const paging = { offset: z.int().nonnegative().max(1000000).default(0), limit: z.int().min(1).max(100).default(25) };
-const field = z.strictObject({
-  fieldId: id,
-  value: z.union([note, z.number(), z.boolean(), z.array(name).max(100)]),
-});
+const value = z.union([note, z.number(), z.boolean(), z.array(name).max(100)]);
+const field = z.union([z.strictObject({ fieldId: id, value }), z.strictObject({ fieldName: name, value })]);
+export type FieldInput = z.infer<typeof field>;
 const customerFields = {
   fullName: name, phone: z.string().max(64), email: z.email().or(z.literal('')),
   address: note, otherContacts: note, comments: note, shortNotes: note,
-  country: named, source: named, salesChannel: named, manager: identified,
-  crmStatus: named, firstContactDate: z.iso.date(), nextContactDate: z.iso.date(),
+  country: ref, source: ref, salesChannel: ref, manager: ref,
+  crmStatus: ref, firstContactDate: z.iso.date(), nextContactDate: z.iso.date(),
   customFields: z.array(field).min(1).max(100),
 };
 const customer = z.strictObject(customerFields).partial().required({ fullName: true, crmStatus: true });
+// Use the same delivery labels as the order card, including the zero code for courier.
+function deliveryCode(codes: Record<number, string>) {
+  const entries = Object.entries(codes);
+  return z.union([z.int(), name])
+    .describe(entries.map(([id, name]) => id + ' — ' + name).join(', '))
+    .transform((value, ctx) => {
+      const match = entries.find(([code, label]) => typeof value === 'number'
+        ? Number(code) === value : normalizedName(label) === normalizedName(value));
+      if (match) return Number(match[0]);
+      ctx.addIssue({ code: 'custom', message: 'Неизвестный код или название доставки.' });
+      return z.NEVER;
+    });
+}
 const delivery = z.strictObject({
-  deliveryType: z.int().min(0).max(3), customerName: name.optional(),
+  deliveryType: deliveryCode({ 0: 'Курьер', 1: 'Самовывоз', 2: 'Почта', 3: 'Другой' }), customerName: name.optional(),
   mobilePhone: name.optional(), city: name.optional(), address: note.optional(),
   deliveryDate: name.optional(), beginTime: name.optional(), endTime: name.optional(),
   comments: note.optional(),
 });
 const position = z.strictObject({
-  goods: z.union([identified, named, z.strictObject({ marking: name })]),
+  goods: z.union([ref, z.strictObject({ marking: name })]),
   price: amount, quantity, size: name.optional(),
   customFields: z.array(field).max(100).optional(),
 });
 const positions = z.array(position).min(1).max(100);
+const productSelector = { productId: id.optional(), productName: name.optional() };
+const lineSelector = { lineId: id.optional(), ...productSelector };
 const cartChange = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('add'), position }),
-  z.strictObject({ action: z.literal('update'), lineId: id, fields: position.omit({ goods: true }).partial() }),
-  z.strictObject({ action: z.literal('remove'), lineId: id }),
+  z.strictObject({ action: z.literal('update'), ...lineSelector, fields: position.omit({ goods: true }).partial() }),
+  z.strictObject({ action: z.literal('remove'), ...lineSelector }),
   z.strictObject({ action: z.literal('replace'), positions: z.array(position).max(100) }),
 ]);
 export type CartChange = z.infer<typeof cartChange>;
 const order = z.strictObject({
-  orderStatus: named, goodsPositions: positions.optional(), discount: z.number().min(0).max(1).optional(),
-  manager: identified.optional(), deliveryService: z.union([z.literal(2), z.literal(5)]).optional(),
+  orderStatus: ref, goodsPositions: positions.optional(), discount: z.number().min(0).max(1).optional(),
+  manager: ref.optional(), deliveryService: deliveryCode({ 2: 'Собственными силами', 5: 'СДЭК' }).optional(),
   delivery: delivery.optional(), prepay: amount.optional(), customerComments: note.optional(),
   internalComments: note.optional(), customFields: z.array(field).max(100).optional(),
 });
 const updateOrder = z.strictObject({
-  date: z.iso.date(), manager: identified, internalComments: note, customerComments: note,
+  date: z.iso.date(), manager: ref, internalComments: note, customerComments: note,
   customFieldValue: field, prepay: amount, prepayDate: z.iso.date(), prepayComments: note,
-  paymentType: identified, trackingNumber: name, discount: z.number().min(0).max(1),
+  paymentType: ref, trackingNumber: name, discount: z.number().min(0).max(1),
   delivery,
 }).partial();
 const reference = z.enum(['orderStatuses', 'customerStatuses', 'tags', 'sources', 'salesChannels',
-  'managers', 'goods', 'orderFields', 'customerFields']);
+  'managers', 'goods', 'orderFields', 'customerFields', 'positionFields', 'countries', 'paymentTypes']);
 export type Reference = z.infer<typeof reference>;
 export type CustomerInput = z.infer<typeof customer>;
 export type OrderInput = z.infer<typeof order>;
@@ -95,10 +112,10 @@ export const toolCatalog = [
     { query: name, ...paging }, (s, a) => s.searchCustomers(a.query, a)),
   tool('create_customer', 'write', 'Создать клиента с привязкой к платформе. При совпадении вернуть существующего.',
     { ...social, customer }, (s, a) => s.createCustomer(a, a.customer)),
-  tool('update_customer', 'write', 'Изменить только указанные поля клиента, включая crmStatus.name и дополнительные поля.',
+  tool('update_customer', 'write', 'Изменить поля клиента. Для crmStatus, manager, source, salesChannel и country укажите ID или название. Для дополнительных полей используйте fieldId или fieldName.',
     { customerId, fields: z.strictObject(customerFields).partial() }, (s, a) => s.updateCustomer(a.customerId, a.fields)),
-  tool('change_customer_tags', 'write', 'Добавить и/или снять теги по названиям с сохранением остальных тегов.',
-    { customerId, add: z.array(name).max(50).default([]), remove: z.array(name).max(50).default([]) },
+  tool('change_customer_tags', 'write', 'Добавить или снять теги, сохранив остальные. В add и remove можно смешивать числовые ID и точные названия тегов.',
+    { customerId, add: z.array(ref).max(50).default([]), remove: z.array(ref).max(50).default([]) },
     (s, a) => s.tags(a.customerId, a.add, a.remove)),
   tool('create_tag', 'write', 'Создать тег в справочнике BlueSales. Существующий тег повторно не создаётся.',
     { name }, (s, a) => s.createTag(a.name)),
@@ -115,17 +132,17 @@ export const toolCatalog = [
     { source: z.enum(['auto', 'history', 'bluesales']).default('auto'), query: name.optional(), ...paging }, (s, a) => s.products(a)),
   tool('get_cart', 'read', 'Корзина с ценами, идентификаторами строк и версией для следующей правки.',
     { orderId }, (s, a) => s.cart(a.orderId)),
-  tool('add_order_product', 'write', 'Добавить товар по ID из list_products, сохранив остальные позиции. Без price используется текущая цена BlueSales. Указывайте price только для согласованной цены за единицу в рублях.',
-    { orderId, version, productId: id, quantity: quantity.default(1), size: name.optional(), price: amount.optional() },
+  tool('add_order_product', 'write', 'Укажите productId или точное productName. Без price используется текущая цена BlueSales. Указывайте price только для согласованной цены за единицу в рублях.',
+    { orderId, version, ...productSelector, quantity: quantity.default(1), size: name.optional(), price: amount.optional() },
     (s, a) => s.addProduct(a)),
-  tool('update_cart', 'write', 'Добавить, изменить или убрать позицию по lineId, либо заменить корзину целиком. Передайте version из get_cart. При конфликте повторно прочитайте корзину.',
+  tool('update_cart', 'write', 'Добавить позицию или заменить корзину. Для изменения и удаления укажите ровно одно из lineId, productId, productName. При нескольких совпадениях нужен lineId. Передайте version из get_cart.',
     { orderId, version, change: cartChange },
     (s, a) => s.changeCart(a.orderId, a.version, a.change)),
-  tool('update_order', 'write', 'Изменить поля заказа. prepay — фактически полученная предоплата, не цена. Для корзины используйте update_cart.',
+  tool('update_order', 'write', 'Изменить поля заказа. manager и paymentType принимают ID или название, customFieldValue — fieldId или fieldName. prepay — полученная предоплата. Для статуса используйте set_order_status.',
     { orderId, fields: updateOrder }, (s, a) => s.updateOrder(a.orderId, a.fields)),
-  tool('set_order_status', 'write', 'Установить статус из orderStatuses. Можно проверить текущий статус перед сменой.',
-    { orderId, statusId: id, expectedStatusId: id.optional() },
-    (s, a) => s.status(a.orderId, a.statusId, a.expectedStatusId)),
+  tool('set_order_status', 'write', 'Укажите ровно одно из statusId или statusName из orderStatuses. Для проверки текущего статуса можно передать expectedStatusId или expectedStatusName.',
+    { orderId, statusId: id.optional(), statusName: name.optional(), expectedStatusId: id.optional(), expectedStatusName: name.optional() },
+    (s, a) => s.status(a)),
   tool('set_order_amount', 'write', 'Задать сумму заказа после скидки без доставки в рублях. Не меняет предоплату. Успех только при подтверждении суммы в BlueSales.',
     { orderId, amount, expectedAmount: amount.optional() }, (s, a) => s.amount(a.orderId, a.amount, a.expectedAmount)),
   tool('create_payment_link', 'write', 'Ссылка на оплату для клиента BlueSales. pre — предоплата, end — остаток, full — полная оплата. Передайте согласованную сумму в рублях. Сохраните paymentNumber для проверки. При повторах используйте тот же requestId.',

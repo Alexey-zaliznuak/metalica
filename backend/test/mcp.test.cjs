@@ -13,6 +13,7 @@ function fixture(answer, local = [], allowDelete = false) {
     return answer(method, data);
   } };
   const db = {
+    $queryRaw: async () => [],
     lead: { findMany: async () => local, findUnique: async () => ({ id: 1 }), updateMany: async () => {} },
     bluesalesOrderInfo: { count: async () => 0 },
     mcpCreation: {
@@ -111,6 +112,30 @@ test('explicit rejection permits a corrected create', async () => {
   assert.equal((await run('ensure_order', ensure)).created, true);
 });
 
+test('ensure_order validates references before creating a new customer', async () => {
+  const { run, calls } = fixture(() => customers());
+  const input = { ...ensure, newCustomer: { fullName: 'Иван', crmStatus: 'Обратился' } };
+  await assert.rejects(run('ensure_order', { ...input, order: { orderStatus: 777 } }), { code: 'NOT_FOUND' });
+  await assert.rejects(run('ensure_order', { ...input, order: { ...ensure.order, manager: 'Неизвестный' } }), { code: 'NOT_FOUND' });
+  assert.ok(calls.every(c => c.method === 'customers.get'));
+});
+
+test('a product selector must identify exactly one cart line', async () => {
+  const item = { id: 8, goods: { id: 12, name: 'Футболка' }, size: 'L', quantity: 1, price: 250 };
+  const order = { id: 4, customer, goodsPositions: [item, { ...item, id: 9, size: 'M' }] };
+  const { run } = fixture(method => {
+    assert.equal(method, 'orders.get');
+    return orders(order);
+  });
+  const remove = ref => run('update_cart', { orderId: 4, version: readCart(order).version, change: { action: 'remove', ...ref } });
+  await assert.rejects(remove({ productName: ' футболка ' }), err =>
+    err.code === 'AMBIGUOUS' && err.details.candidates.map(c => c.lineId).join() === '8,9');
+  await assert.rejects(remove({ productId: 12 }), { code: 'AMBIGUOUS' });
+  await assert.rejects(remove({ productName: 'Фут' }), { code: 'NOT_FOUND' });
+  await assert.rejects(remove({ productId: 12, lineId: 8 }), { code: 'INVALID_INPUT' });
+  await assert.rejects(remove({}), { code: 'INVALID_INPUT' });
+});
+
 test('cart checks readback and preserves sizes, unit costs and position fields across reordering', async () => {
   const item = { id: 8, goods: { id: 12, name: 'A' }, size: 'L', quantity: 1, price: 250,
     costPerItem: 100, customFields: [{ fieldId: 7, value: 'Синий' }] };
@@ -175,6 +200,20 @@ test('adding a product selects an exact ID and size and preserves existing items
   assert.equal(cart.lines[1].price, 395.5);
   assert.equal(cart.lines[1].goods.id, 22);
   assert.equal(cart.lines[1].quantity, 1);
+});
+
+test('adding by name checks exact matches across pages before writing, even with an explicit price', async () => {
+  const { run, calls } = fixture((method, data) => {
+    assert.equal(method, 'goods.get');
+    return data.startRowNumber === 0 ? page('goods', [{ id: 12, name: 'Кружка' }], 1)
+      : page('goods', [{ id: 13, name: 'КРУЖКА' }]);
+  });
+  const input = { orderId: 4, version: 'a'.repeat(64), price: 100 };
+  await assert.rejects(run('add_order_product', input), { code: 'INVALID_INPUT' });
+  await assert.rejects(run('add_order_product', { ...input, productName: 'Кружка', productId: 13 }), { code: 'INVALID_INPUT' });
+  await assert.rejects(run('add_order_product', { ...input, productName: 'Круж' }), { code: 'NOT_FOUND' });
+  await assert.rejects(run('add_order_product', { ...input, productName: ' кружка ' }), { code: 'AMBIGUOUS' });
+  assert.equal(calls.length, 4);
 });
 
 test('missing catalog price requires an explicit price and never defaults to a free item', async () => {

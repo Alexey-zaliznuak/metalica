@@ -1,5 +1,5 @@
 import { BluesalesError } from '../bluesales/bluesales-api.service';
-import { checkPage, McpProblem, validId } from './helpers';
+import { checkPage, McpProblem, normalizedName, validId } from './helpers';
 import type { Page } from './tools';
 
 interface Product {
@@ -25,15 +25,16 @@ export function catalogUnavailable(error: unknown) {
 
 export async function liveProducts(
   load: (params: object) => Promise<GoodsPage>,
-  input: Page & { query?: string; productId?: number },
+  input: Page & { query?: string; productId?: number; productName?: string },
 ) {
   const items: Array<Omit<Product, 'price'> & { price: number | null }> = [];
   const query = input.query?.toLowerCase();
+  const productName = input.productName && normalizedName(input.productName);
   let offset = input.offset;
   let remaining = Infinity;
   // Some installations ignore the IDs filter. Check the returned IDs even on a direct lookup.
   for (let n = 0; n < 5; n++) {
-    const pageSize = query || input.productId ? 500 : input.limit;
+    const pageSize = query || input.productId || productName ? 500 : input.limit;
     const page = await load({
       ...(input.productId ? { ids: [input.productId] } : {}), pageSize, startRowNumber: offset,
     });
@@ -45,6 +46,7 @@ export async function liveProducts(
       if (!validId(product?.id)) throw new McpProblem('INCOMPLETE_RESPONSE', 'Товар без ID.');
       const { id, name, marking, size } = product;
       if (input.productId && input.productId !== id) continue;
+      if (productName && normalizedName(name ?? '') !== productName) continue;
       if (query && ![id, name, marking, size].some(v => String(v ?? '').toLowerCase().includes(query))) continue;
       items.push({ id, name, marking, size, price: productPrice(product.price) });
       if (items.length === input.limit) {

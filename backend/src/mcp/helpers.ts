@@ -11,6 +11,16 @@ export function validId(id: unknown): id is number {
   return typeof id === 'number' && Number.isSafeInteger(id) && id > 0;
 }
 
+export function normalizedName(name: string) {
+  return name.trim().toLowerCase();
+}
+
+export function selectReference(id: number | undefined, name: string | undefined, label: string) {
+  if (id !== undefined && name === undefined) return { id };
+  if (name !== undefined && id === undefined) return { name };
+  throw new McpProblem('INVALID_INPUT', 'Укажите ровно одно поле из ' + label + 'Id и ' + label + 'Name.');
+}
+
 export function checkPage<T>(items: T[], remaining: number, limit: number, count: number) {
   if (!Array.isArray(items) || count !== items.length || items.length > limit || !Number.isSafeInteger(remaining) ||
       remaining < 0 || (!items.length && remaining)) {

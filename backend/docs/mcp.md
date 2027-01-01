@@ -60,13 +60,46 @@ try {
 
 3. В ответе `ensure_order` используйте `customerId`, `order.id`, `created` и `customerCreated`. ID заказа BlueSales отличается от номера заказа и ID локальной карточки. Для дополнительного заказа передайте в `create_order` поля `customerId`, `order` и стабильный `requestId` вашей операции. Не генерируйте новый ID при сетевом повторе.
 
+## Как указывать ID и названия
+
+Для клиента и заказа всегда передавайте числовой `customerId` или `orderId` BlueSales. Для записей справочника можно использовать ID или точное название. При поиске MCP игнорирует регистр и пробелы по краям. Строка из цифр считается названием. Частичные совпадения доступны только при поиске.
+
+В `set_order_status` укажите одно из полей `statusId` и `statusName`. Для защиты от смены статуса другим менеджером можно добавить `expectedStatusId` или `expectedStatusName`. Если текущий статус отличается, инструмент вернёт `CONFLICT`.
+
+```json
+{ "orderId": 12345, "statusName": "В работе", "expectedStatusName": "Новый" }
+```
+
+Для `change_customer_tags` можно смешивать названия и ID в одном массиве. Повторы объединяются. Если один тег указан и в `add`, и в `remove`, инструмент вернёт `INVALID_INPUT`.
+
+```json
+{ "customerId": 6789, "add": ["VIP", 42], "remove": [15, "Новый клиент"] }
+```
+
+При создании и изменении карточек поля `orderStatus`, `crmStatus`, `manager`, `source`, `salesChannel`, `country`, `paymentType` и `goods` принимают число, строку или объект с одним полем `id` или `name`. Для `goods` также доступен объект с `marking`. Для дополнительных полей клиента, заказа и позиции передавайте `fieldId` или `fieldName` вместе с `value`. Пример для `update_customer`
+
+```json
+{
+  "customerId": 6789,
+  "fields": {
+    "crmStatus": "Думает",
+    "manager": { "id": 51 },
+    "customFields": [{ "fieldName": "Размер", "value": "L" }]
+  }
+}
+```
+
+В заказе `deliveryService` принимает 2 («Собственными силами») или 5 («СДЭК»), а `delivery.deliveryType` принимает 0 («Курьер»), 1 («Самовывоз»), 2 («Почта») или 3 («Другой»). Название можно передать строкой вместо числа.
+
+Для преобразования ID в название и обратно MCP использует синхронизированные справочники `list_reference`. Если нужной записи там нет, при преобразовании вернётся `NOT_FOUND`. Названия, которые BlueSales принимает напрямую, можно передавать и до первой синхронизации, например при создании заказа. При нескольких совпадениях MCP вернёт `AMBIGUOUS` и варианты в `details.candidates`. Уточните выбор до повторной записи.
+
 ## Каталог и корзина
 
 - `list_products` принимает `query`, `offset`, `limit` и `source`. По умолчанию `auto` запрашивает каталог BlueSales через `goods.get`. Если запрос недоступен, инструмент возвращает товары из синхронизированных заказов с пометкой `source: "history"`. Можно явно выбрать `bluesales` или `history`. При `hasMore` передайте полученные `source` и `nextOffset` как источник и смещение следующей страницы.
 - В `items` поле `id` обозначает товар, `price` — цену за единицу в рублях. Значение `null` означает, что цену определить не удалось. При `source: "history"` это цена последнего заказа данного размера. Перед продажей её нужно согласовать.
 - `get_cart` принимает `orderId` и возвращает `lines`, суммы и `version`. ID строки `lineId` отличается от ID товара. Две строки могут относиться к одному товару.
-- `add_order_product` принимает `orderId`, `version` из `get_cart`, `productId` из каталога, необязательные `quantity` (по умолчанию 1), `size` и `price`. Без `price` инструмент повторно запрашивает цену BlueSales по ID товара. Если точной цены нет, он возвращает `PRICE_REQUIRED`. Уточните цену и передайте её явно. Историческая цена автоматически не применяется.
-- `update_cart` принимает `orderId`, актуальную `version` и одну операцию `change`. После записи используйте новую версию из ответа. Примеры значения `change`
+- `add_order_product` принимает `orderId`, `version` из `get_cart`, одно из полей `productId` и `productName` и необязательные `quantity` (по умолчанию 1), `size` и `price`. Без `price` инструмент запрашивает актуальную цену BlueSales. При `PRICE_REQUIRED` уточните цену и передайте её явно. Если каталог недоступен и цена указана, MCP может найти ID товара по названию в истории. Историческая цена автоматически не применяется.
+- `update_cart` принимает `orderId`, актуальную `version` и одну операцию `change`. Для `update` и `remove` укажите одно из полей `lineId`, `productId`, `productName`. Если товар занимает несколько строк, используйте `lineId`. После записи используйте новую версию из ответа. Примеры значения `change`
 
 ```json
 { "action": "add", "position": { "goods": { "id": 486959 }, "quantity": 1, "price": 2900 } }
@@ -75,7 +108,7 @@ try {
 { "action": "update", "lineId": 123, "fields": { "quantity": 2, "price": 2700 } }
 ```
 ```json
-{ "action": "remove", "lineId": 123 }
+{ "action": "remove", "productName": "Кружка" }
 ```
 ```json
 { "action": "replace", "positions": [] }
@@ -108,14 +141,14 @@ try {
 | `get_customer`, `search_customers` | `customerId` для актуальной карточки или `query` для локального поиска по имени и email |
 | `create_customer` | `channel`, `userId`, `customer` с именем и CRM-статусом |
 | `update_customer` | `customerId`, `fields`, например `{"crmStatus":{"name":"Обратился"},"phone":"+79990000000"}` |
-| `change_customer_tags` | `customerId`, массивы названий `add` и `remove`. Остальные теги сохраняются |
+| `change_customer_tags` | `customerId`, массивы ID и названий `add` и `remove`. Остальные теги сохраняются |
 | `create_tag` | `name` для добавления тега в BlueSales |
 | `delete_customer` | Только для ключей с явным разрешением, при отсутствии заказов в BlueSales и CRM. Нужны `customerId` и `confirmation` вида `DELETE CUSTOMER 123`. История CRM сохраняется |
 | `get_order`, `search_orders` | Полная карточка по `orderId` или список по `customerId` и/или внутреннему номеру `number` |
 | `update_order` | `orderId`, `fields`, например `{"customFieldValue":{"fieldId":6678,"value":"Да"}}`. Для комментариев сохраняйте служебную строку Metavista. `prepay` означает внесённую предоплату |
 | `set_order_amount` | `orderId`, `amount` после скидки без доставки, опционально `expectedAmount` для сверки. Все денежные суммы в рублях |
-| `set_order_status` | `orderId`, `statusId` и опционально `expectedStatusId` для сверки |
-| `list_reference` | `kind` из `orderStatuses`, `customerStatuses`, `tags`, `sources`, `salesChannels`, `managers`, `goods`, `orderFields`, `customerFields`. Данные справочников ограничены синхронизированной историей |
+| `set_order_status` | `orderId`, `statusId` или `statusName`. Для сверки доступны `expectedStatusId` и `expectedStatusName` |
+| `list_reference` | `kind` из `orderStatuses`, `customerStatuses`, `tags`, `sources`, `salesChannels`, `managers`, `countries`, `paymentTypes`, `goods`, `orderFields`, `customerFields`, `positionFields`. Данные справочников ограничены синхронизированной историей |
 
 Схемы полей доступны через `tools/list`. MCP не отправляет сообщения, не удаляет заказы и не принимает произвольные команды BlueSales.
 
