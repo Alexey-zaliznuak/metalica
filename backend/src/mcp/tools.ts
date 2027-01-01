@@ -13,6 +13,9 @@ const social = {
 };
 const customerId = id.describe('ID клиента BlueSales');
 const orderId = id.describe('ID заказа BlueSales, не его номер и не ID в локальной CRM');
+const requestId = z.string().regex(/^[a-zA-Z0-9._:-]{1,100}$/).describe('Уникальный ID операции. Сохраните его при повторных вызовах.');
+const version = z.string().regex(/^[a-f0-9]{64}$/).describe('Текущая версия корзины из get_cart');
+const quantity = z.int().min(1).max(100000);
 const paging = { offset: z.int().nonnegative().max(1000000).default(0), limit: z.int().min(1).max(100).default(25) };
 const field = z.strictObject({
   fieldId: id,
@@ -34,7 +37,7 @@ const delivery = z.strictObject({
 });
 const position = z.strictObject({
   goods: z.union([identified, named, z.strictObject({ marking: name })]),
-  price: amount, quantity: z.int().min(1).max(100000), size: name.optional(),
+  price: amount, quantity, size: name.optional(),
   customFields: z.array(field).max(100).optional(),
 });
 const positions = z.array(position).min(1).max(100);
@@ -106,14 +109,17 @@ export const toolCatalog = [
   tool('search_orders', 'read', 'Заказы клиента или поиск по внутреннему номеру BlueSales. Укажите хотя бы один фильтр.',
     { customerId: customerId.optional(), number: id.optional(), ...paging }, (s, a) => s.searchOrders(a)),
   tool('create_order', 'write', 'Создать дополнительный заказ. Используйте один requestId для всех повторов одной операции. Для первого заказа используйте ensure_order.',
-    { customerId, requestId: z.string().regex(/^[a-zA-Z0-9._:-]{1,100}$/), order },
+    { customerId, requestId, order },
     (s, a) => s.createOrder(a.customerId, a.requestId, a.order)),
-  tool('list_products', 'read', 'Каталог товаров с поиском по названию, артикулу или ID. history — из синхронизированных заказов, цена последней продажи не является прайсом. bluesales — запрос goods.get, если доступен.',
-    { source: z.enum(['history', 'bluesales']).default('history'), query: name.optional(), ...paging }, (s, a) => s.products(a)),
+  tool('list_products', 'read', 'Товары и цены за единицу в рублях. Поиск по названию, артикулу или ID. auto сначала запрашивает BlueSales. Если источник history, согласуйте цену перед продажей.',
+    { source: z.enum(['auto', 'history', 'bluesales']).default('auto'), query: name.optional(), ...paging }, (s, a) => s.products(a)),
   tool('get_cart', 'read', 'Корзина с ценами, идентификаторами строк и версией для следующей правки.',
     { orderId }, (s, a) => s.cart(a.orderId)),
+  tool('add_order_product', 'write', 'Добавить товар по ID из list_products, сохранив остальные позиции. Без price используется текущая цена BlueSales. Указывайте price только для согласованной цены за единицу в рублях.',
+    { orderId, version, productId: id, quantity: quantity.default(1), size: name.optional(), price: amount.optional() },
+    (s, a) => s.addProduct(a)),
   tool('update_cart', 'write', 'Добавить, изменить или убрать позицию по lineId, либо заменить корзину целиком. Передайте version из get_cart. При конфликте повторно прочитайте корзину.',
-    { orderId, version: z.string().regex(/^[a-f0-9]{64}$/), change: cartChange },
+    { orderId, version, change: cartChange },
     (s, a) => s.changeCart(a.orderId, a.version, a.change)),
   tool('update_order', 'write', 'Изменить поля заказа. prepay — фактически полученная предоплата, не цена. Для корзины используйте update_cart.',
     { orderId, fields: updateOrder }, (s, a) => s.updateOrder(a.orderId, a.fields)),
@@ -122,6 +128,12 @@ export const toolCatalog = [
     (s, a) => s.status(a.orderId, a.statusId, a.expectedStatusId)),
   tool('set_order_amount', 'write', 'Задать сумму заказа после скидки без доставки в рублях. Не меняет предоплату. Успех только при подтверждении суммы в BlueSales.',
     { orderId, amount, expectedAmount: amount.optional() }, (s, a) => s.amount(a.orderId, a.amount, a.expectedAmount)),
+  tool('create_payment_link', 'write', 'Ссылка на оплату для клиента BlueSales. pre — предоплата, end — остаток, full — полная оплата. Передайте согласованную сумму в рублях. Сохраните paymentNumber для проверки. При повторах используйте тот же requestId.',
+    { customerId, kind: z.enum(['pre', 'end', 'full']), amount: amount.min(1).max(700000), requestId },
+    (s, a) => s.payments.create(a)),
+  tool('check_payment_status', 'read', 'Проверить оплату по ID клиента и восьмизначному paymentNumber из create_payment_link. Только SUCCEEDED означает подтверждённую оплату. Новая попытка оплаты не создаётся.',
+    { customerId, paymentNumber: z.string().regex(/^[1-9]\d{7}$/) },
+    (s, a) => s.payments.check(a.customerId, a.paymentNumber)),
   tool('list_reference', 'read', 'Справочники CRM по синхронизированным данным. Товары и поля собраны из заказов. Возможен поиск по имени.',
     { kind: reference, query: name.optional(), ...paging }, (s, a) => s.reference(a.kind, a.query, a)),
 ];

@@ -11,27 +11,55 @@ const { PrismaService } = require('../dist/prisma/prisma.service');
 const { UsersModule } = require('../dist/users/users.module');
 const { UsersService } = require('../dist/users/users.service');
 const { AuthModule } = require('../dist/auth/auth.module');
-const { BluesalesApiService } = require('../dist/bluesales/bluesales-api.service');
+const { BluesalesApiService, BluesalesRejectedError } = require('../dist/bluesales/bluesales-api.service');
 const { BluesalesSyncService } = require('../dist/bluesales/bluesales-sync.service');
 const { McpController } = require('../dist/mcp/mcp.controller');
 const { McpKeyController, McpKeys } = require('../dist/mcp/mcp-key');
+const { PaymentsService } = require('../dist/payments/payments.service');
+const { LeadPaymentsService } = require('../dist/payments/lead-payments.service');
+const { YooKassaService } = require('../dist/payments/yookassa.service');
 
-test('MCP: SDK over HTTP, admin lifecycle, customer, order, catalog, cart and readback', {
+test('MCP: SDK over HTTP, admin lifecycle, customer, order, catalog, cart and payments', {
   skip: !process.env.MCP_TEST_DATABASE_URL,
 }, async t => {
   process.env.DATABASE_URL = process.env.MCP_TEST_DATABASE_URL;
+  process.env.APP_DOMAIN = 'payments.example.test';
+  process.env.APP_PROTOCOL = 'https';
   const customerId = randomInt(1000000000, 1800000000);
   const channelId = '9007199254740993' + customerId;
   const product = { id: 12, name: randomUUID(), marking: 'SKU-12' };
   const orderId = customerId + 1;
   const orderNumber = randomUUID();
   const originalTagId = customerId + 2;
-  let customer, order, ignore = false;
+  let payment, providerReads = 0, providerCreates = 0;
+  const provider = {
+    configured: true, shopId: 'mcp-test', shopIds: ['mcp-test'], sbpShopId: '',
+    receiptSettings: () => ({ mode: 'full_payment' }),
+    async create(shop, key, body, invoice) {
+      assert.equal(shop, this.shopId);
+      assert.equal(invoice, false);
+      assert.equal(body.metadata.payment_attempt, key);
+      providerCreates++;
+      payment = { id: randomUUID(), status: 'pending', metadata: body.metadata, amount: body.amount,
+        confirmation: { confirmation_url: 'https://payments.example.test/checkout' } };
+      return payment;
+    },
+    async get(shop, id) {
+      assert.equal(shop, this.shopId);
+      assert.equal(id, payment.id);
+      providerReads++;
+      return payment;
+    },
+  };
+  let customer, order, ignore = false, catalogEnabled = false;
   let creates = 0;
   const api = {
     async send(method, data, options) {
       await options.beforeRequest();
       switch (method) {
+        case 'goods.get':
+          if (!catalogEnabled) throw new BluesalesRejectedError();
+          return { goods: [{ ...product, price: '99,50' }], count: 1, notReturnedCount: 0 };
         case 'customers.get':
           if (!data.ids) assert.deepEqual(data.instagramIds, [channelId]);
           return { customers: customer ? [structuredClone(customer)] : [], count: customer ? 1 : 0, notReturnedCount: 0 };
@@ -64,7 +92,8 @@ test('MCP: SDK over HTTP, admin lifecycle, customer, order, catalog, cart and re
   Module({
     imports: [PrismaModule, AuthModule, UsersModule],
     controllers: [McpKeyController, McpController],
-    providers: [McpKeys, { provide: BluesalesApiService, useValue: api },
+    providers: [McpKeys, PaymentsService, LeadPaymentsService, { provide: YooKassaService, useValue: provider },
+      { provide: BluesalesApiService, useValue: api },
       { provide: BluesalesSyncService, inject: [PrismaService], useFactory: db =>
         new BluesalesSyncService(api, db, { get: (_, fallback) => fallback },
           { notifyOrderStatus: async () => {} }, { maybeAssign: async () => {} },
@@ -106,13 +135,17 @@ test('MCP: SDK over HTTP, admin lifecycle, customer, order, catalog, cart and re
     const issue = async allowDelete => (await (await request('/admin/mcp/key', admin, 'POST', { allowDelete })).json()).secret;
     const secret = await issue(false);
     assert.match(secret, /^mtl_/);
+    await db.mcpKey.update({ where: { userId: ids[0] }, data: { createdAt: new Date('2000-01-01') } });
     assert.equal((await request('/admin/mcp', secret)).status, 401);
     assert.ok(!(await (await request('/admin/mcp', admin)).text()).includes(secret));
     await client.connect(new StreamableHTTPClientTransport(new URL(base + '/mcp'), {
       requestInit: { headers: { Authorization: 'Bearer ' + secret } },
     }));
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 18);
+    assert.equal(tools.length, 21);
+    for (const name of ['create_payment_link', 'check_payment_status', 'add_order_product']) {
+      assert.ok(tools.some(t => t.name === name));
+    }
     assert.ok(!tools.some(x => x.name === 'delete_customer'));
     await call('delete_customer', { customerId, confirmation: 'DELETE CUSTOMER ' + customerId }, 'NOT_AVAILABLE');
     const social = { channel: 'instagram', userId: channelId };
@@ -146,7 +179,10 @@ test('MCP: SDK over HTTP, admin lifecycle, customer, order, catalog, cart and re
       position: { goods: { name: product.name }, price: 99, quantity: 1 } } };
     const first = await call('update_cart', add);
     const catalog = await call('list_products', { query: product.name });
+    assert.equal(catalog.source, 'history');
     assert.equal(catalog.items[0].lastSalePrice, 99);
+    assert.equal(catalog.items[0].price, 99);
+    await call('add_order_product', { orderId, version: first.version, productId: product.id }, 'PRICE_REQUIRED');
     await call('update_cart', add, 'CONFLICT');
     assert.equal(first.lines[0].lineId, 100);
     const second = await call('update_cart', { orderId, version: first.version,
@@ -154,6 +190,72 @@ test('MCP: SDK over HTTP, admin lifecycle, customer, order, catalog, cart and re
     assert.equal(second.lines[0].quantity, 2);
     const empty = await call('update_cart', { orderId, version: second.version, change: { action: 'remove', lineId: 100 } });
     assert.deepEqual(empty.lines, []);
+    catalogEnabled = true;
+    const live = await call('list_products', { query: product.marking });
+    assert.equal(live.source, 'bluesales');
+    assert.equal(live.items[0].price, 99.5);
+    const addProduct = { orderId, version: empty.version, productId: live.items[0].id, quantity: 2 };
+    const filled = await call('add_order_product', addProduct);
+    assert.equal(filled.lines[0].price, 99.5);
+    assert.equal(filled.lines[0].quantity, 2);
+    await call('add_order_product', addProduct, 'CONFLICT');
+
+    const linkInput = { customerId, kind: 'full', amount: 199.25, requestId: randomUUID() };
+    await call('create_payment_link', { ...linkInput, amount: 0.99 }, 'INVALID_INPUT');
+    await call('create_payment_link', { ...linkInput, amount: 700000.01 }, 'INVALID_INPUT');
+    await call('create_payment_link', { ...linkInput, amount: 123.456 }, 'INVALID_INPUT');
+    const [link, retry] = await Promise.all([
+      call('create_payment_link', linkInput), call('create_payment_link', linkInput),
+    ]);
+    assert.notEqual(link.created, retry.created);
+    assert.equal(link.paymentUrl, retry.paymentUrl);
+    assert.match(link.paymentNumber, /^[1-9]\d{7}$/);
+    assert.equal(link.paymentNumber, retry.paymentNumber);
+    assert.equal(link.status, 'READY');
+    assert.equal(link.paid, false);
+    assert.equal(link.amount, 199.25);
+    assert.equal(link.kind, 'full');
+    assert.equal(link.currency, 'RUB');
+    assert.ok(!('token' in link));
+    const url = new URL(link.paymentUrl);
+    assert.equal(url.origin + url.pathname + url.search, 'https://payments.example.test/payments');
+    const token = url.hash.slice(1);
+    const payments = app.get(PaymentsService);
+    assert.equal((await payments.details(token)).orderNumber, link.paymentNumber);
+    await call('create_payment_link', { ...linkInput, amount: 200 }, 'CONFLICT');
+    await call('create_payment_link', { ...linkInput, kind: 'pre' }, 'CONFLICT');
+    assert.equal(await db.orderPaymentLink.count({ where: { bsCustomerId: customerId } }), 1);
+    const check = { customerId, paymentNumber: link.paymentNumber };
+    assert.equal((await call('check_payment_status', check)).checkedWithProvider, false);
+    assert.equal(providerCreates, 0);
+    await payments.checkout(token);
+    await call('check_payment_status', { ...check, customerId: customerId + 2 }, 'NOT_FOUND');
+    assert.equal(providerReads, 0);
+    const pending = await call('check_payment_status', check);
+    assert.equal(pending.status, 'PENDING');
+    assert.equal(pending.checkedWithProvider, true);
+    assert.equal(pending.paid, false);
+    payment.status = 'waiting_for_capture';
+    assert.equal((await call('check_payment_status', check)).paid, false);
+    payment.status = 'succeeded';
+    payment.amount.value = '199.00';
+    await call('check_payment_status', check, 'PAYMENT_UNAVAILABLE');
+    payment.amount.value = '199.25';
+    const paid = await call('check_payment_status', check);
+    assert.equal(paid.status, 'SUCCEEDED');
+    assert.equal(paid.paid, true);
+    assert.ok(paid.paidAt);
+    assert.ok(!('paymentUrl' in paid));
+    assert.equal((await call('check_payment_status', check)).checkedWithProvider, false);
+    assert.equal((await call('create_payment_link', linkInput)).paid, true);
+    assert.equal(providerCreates, 1);
+    const lead = await db.lead.findUniqueOrThrow({ where: { bsCustomerId: customerId } });
+    assert.equal(lead.payments.split(link.paymentNumber).length, 2);
+    for (const kind of ['pre', 'end']) {
+      const another = await call('create_payment_link', { ...linkInput, kind, requestId: randomUUID() });
+      assert.notEqual(another.paymentNumber, link.paymentNumber);
+      assert.equal(another.kind, kind);
+    }
     const replacement = await issue(true);
     assert.notEqual(secret, replacement);
     assert.equal((await request('/mcp', secret, 'POST', {})).status, 401);
@@ -165,6 +267,8 @@ test('MCP: SDK over HTTP, admin lifecycle, customer, order, catalog, cart and re
     assert.equal(await db.mcpKey.count({ where: { userId: ids[0] } }), 0);
   } finally {
     await client.close();
+    await db.paymentAttempt.deleteMany({ where: { link: { bsCustomerId: customerId } } });
+    await db.orderPaymentLink.deleteMany({ where: { bsCustomerId: customerId } });
     await db.order.deleteMany({ where: { orderNumber } });
     await db.lead.deleteMany({ where: { bsCustomerId: customerId } });
     await db.bluesalesTag.deleteMany({ where: { bsTagId: { in: [String(originalTagId), String(customerId)] } } });

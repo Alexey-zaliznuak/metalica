@@ -1,8 +1,14 @@
-import { BsCustomer, BsOrder, BsTag } from '../bluesales/bluesales-api.service';
+import type { BluesalesApiService, BsCustomer, BsOrder, BsTag } from '../bluesales/bluesales-api.service';
+import type { BluesalesSyncService } from '../bluesales/bluesales-sync.service';
 import { socialId } from '../bluesales/social-ids';
+import type { PaymentsService } from '../payments/payments.service';
+import type { PrismaService } from '../prisma/prisma.service';
 import { McpBluesales } from './bluesales';
 import { editCart, readCart } from './cart';
-import { checkPage, McpProblem, validId, verifyFields } from './helpers';
+import { catalogUnavailable, GoodsPage, liveProducts } from './catalog';
+import { McpProblem, validId, verifyFields } from './helpers';
+import type { McpActor } from './mcp-key';
+import { McpPayments } from './payments';
 import { historicalProducts, listReference } from './reference';
 import type { CartChange, CustomerInput, Identity, OrderInput, OrderPatch, Page, Reference } from './tools';
 
@@ -11,39 +17,28 @@ function requireFields(fields: object) {
 }
 
 export class McpSession extends McpBluesales {
+  readonly payments: McpPayments;
+
+  constructor(db: PrismaService, api: BluesalesApiService, sync: BluesalesSyncService,
+    actor: McpActor, checkKey: () => Promise<void>, payments: PaymentsService) {
+    super(db, api, sync, actor, checkKey);
+    this.payments = new McpPayments(payments, actor.userId);
+  }
+
   reference(kind: Reference, query: string | undefined, page: Page) {
     return listReference(this.db, kind, query, page);
   }
 
-  async products(input: Page & { source: 'history' | 'bluesales'; query?: string }) {
+  private catalogPage = (params: object) => this.send<GoodsPage>('goods.get', params);
+
+  async products(input: Page & { source: 'auto' | 'history' | 'bluesales'; query?: string }) {
     if (input.source === 'history') return historicalProducts(this.db, input);
-    type Product = { id: number; name: string; marking?: string; price?: number };
-    const items: Product[] = [];
-    const query = input.query?.toLowerCase();
-    let offset = input.offset;
-    let remaining = Infinity;
-    // Continue through sparse matches, with a bound on upstream requests per call.
-    for (let n = 0; n < 5; n++) {
-      const pageSize = query ? 500 : input.limit;
-      const page = await this.send<{ goods: Product[]; count: number; notReturnedCount: number }>(
-        'goods.get', { pageSize, startRowNumber: offset });
-      checkPage(page?.goods, page?.notReturnedCount, pageSize, page?.count);
-      if (page.notReturnedCount >= remaining) throw new McpProblem('INCOMPLETE_RESPONSE', 'Не удалось прочитать каталог.');
-      remaining = page.notReturnedCount;
-      for (const [index, product] of page.goods.entries()) {
-        offset++;
-        if (!validId(product?.id)) throw new McpProblem('INCOMPLETE_RESPONSE', 'Товар без ID.');
-        if (!query || [product.id, product.name, product.marking].some(v => String(v ?? '').toLowerCase().includes(query))) {
-          items.push(product);
-        }
-        if (items.length === input.limit) {
-          remaining += page.goods.length - index - 1;
-          break;
-        }
-      }
-      if (items.length === input.limit || !remaining) break;
+    try {
+      return await liveProducts(this.catalogPage, input);
+    } catch (error) {
+      if (input.source !== 'auto' || !catalogUnavailable(error)) throw error;
+      return historicalProducts(this.db, input);
     }
-    return { items, source: 'bluesales', hasMore: remaining > 0, nextOffset: offset };
   }
 
   async createCustomer(identity: Identity, fields: CustomerInput) {
@@ -212,6 +207,29 @@ export class McpSession extends McpBluesales {
 
   async cart(id: number) {
     return readCart(await this.getOrder(id));
+  }
+
+  async addProduct(input: { orderId: number; version: string; productId: number; quantity: number; size?: string; price?: number }) {
+    const { orderId, version, productId, quantity, size } = input;
+    let price = input.price;
+    if (price === undefined) {
+      const { items, hasMore } = await liveProducts(this.catalogPage, { productId, offset: 0, limit: 500 })
+        .catch(error => {
+          if (!catalogUnavailable(error)) throw error;
+          throw new McpProblem('PRICE_REQUIRED', 'Каталог BlueSales недоступен. Уточните цену за единицу и передайте price.');
+        });
+      if (hasMore) throw new McpProblem('INCOMPLETE_RESPONSE', 'Не удалось однозначно определить цену товара.');
+      if (!items.length) throw new McpProblem('NOT_FOUND', 'Товар не найден в BlueSales.');
+      const matching = size ? items.filter(p => !p.size || p.size === size) : items;
+      if (matching.length !== 1 || (!size && matching[0].size)) {
+        throw new McpProblem('AMBIGUOUS', 'Уточните вариант товара и размер size.');
+      }
+      if (matching[0].price === null) throw new McpProblem('PRICE_REQUIRED', 'У товара нет цены. Уточните её и передайте price.');
+      price = matching[0].price;
+    }
+    return this.changeCart(orderId, version, {
+      action: 'add', position: { goods: { id: productId }, price, quantity, size },
+    });
   }
 
   async changeCart(id: number, version: string, change: CartChange) {

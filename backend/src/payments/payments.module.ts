@@ -9,5 +9,6 @@ import { YooKassaService } from './yookassa.service';
   imports: [BluesalesModule],
   controllers: [PublicPaymentsController, PaymentOrdersController],
   providers: [PaymentsService, YooKassaService, LeadPaymentsService],
+  exports: [PaymentsService],
 })
 export class PaymentsModule {}

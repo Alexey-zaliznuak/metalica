@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import type { Page, Reference } from './tools';
+import { productPrice } from './catalog';
 
 export async function historicalProducts(db: PrismaService, { offset, limit, query }: Page & { query?: string }) {
   const rows = await db.$queryRaw<{ id: string; name: string; marking: string; size: string; lastSalePrice: number }[]>`
@@ -15,7 +16,8 @@ export async function historicalProducts(db: PrismaService, { offset, limit, que
     )
     SELECT * FROM recent WHERE strpos(lower(concat_ws(' ', id, name, marking, size)), lower(${query ?? ''})) > 0
     ORDER BY name, id, size LIMIT ${limit + 1} OFFSET ${offset}`;
-  return { source: 'history', items: rows.slice(0, limit).map(row => ({ ...row, id: Number(row.id) })),
+  const items = rows.slice(0, limit).map(row => ({ ...row, id: Number(row.id), price: productPrice(row.lastSalePrice) }));
+  return { source: 'history', currency: 'RUB', items, nextOffset: offset + items.length,
     hasMore: rows.length > limit, priceNote: 'Цена в последнем заказе. Уточните текущую цену перед продажей.' };
 }
 

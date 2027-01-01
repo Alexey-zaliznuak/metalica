@@ -1,5 +1,5 @@
 import {
-  BadGatewayException, BadRequestException, Injectable, Logger,
+  BadGatewayException, BadRequestException, ConflictException, Injectable, Logger,
   NotFoundException, ServiceUnavailableException,
 } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
@@ -70,13 +70,13 @@ function parseKopecks(amount?: string): number {
   return kopecks;
 }
 
-function paymentReturnUrl(token: string): string {
+function paymentPageUrl(token: string, returned: boolean): string {
   const domain = process.env.APP_DOMAIN?.trim() || 'metallity-crm.ru';
   const protocol = (process.env.APP_PROTOCOL?.trim() || 'https').replace(/:$/, '');
   try {
     const url = new URL('/payments', `${protocol}://${domain}`);
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error();
-    url.searchParams.set('returned', '1');
+    if (returned) url.searchParams.set('returned', '1');
     url.hash = token;
     return url.href;
   } catch {
@@ -115,7 +115,7 @@ export class PaymentsService {
     private readonly bluesales: BluesalesSyncService,
   ) {}
 
-  async open(kind: string, leadId: string, amount: string) {
+  private async paymentReference(kind: string, leadId: string, amount: string) {
     const bsCustomerId = Number(leadId);
     if (!/^[1-9]\d{0,9}$/.test(leadId) || bsCustomerId > 2147483647 ||
         !Object.prototype.hasOwnProperty.call(LINK_KINDS, kind)) {
@@ -133,11 +133,51 @@ export class PaymentsService {
       if (importedId === null) throw new NotFoundException('Клиент не найден. Проверьте ссылку у менеджера');
     }
     this.yooKassa.receiptSettings(reference.kind);
+    return reference;
+  }
+
+  async open(kind: string, leadId: string, amount: string) {
+    const reference = await this.paymentReference(kind, leadId, amount);
     // Each visit owns a token. Checkout reuses it after the customer chooses a receipt address.
     const link = await this.withOrderNumberRetry(() => this.prisma.orderPaymentLink.create({
       data: { ...reference, yooKassaOrderNumber: randomInt(10_000_000, 100_000_000) },
     }));
     return { ...publicDetails(link, 'READY'), token: link.token };
+  }
+
+  // Unlike the public visit route, a retried agent request must resolve to the
+  // same checkout page, even after the first payment has succeeded.
+  async createMcpLink(customerId: number, kind: string, amount: number,
+    operation: { key: string; userId: number; fingerprint: string }) {
+    const reference = await this.paymentReference(kind, String(customerId), String(amount));
+    const { key } = operation;
+    return this.withOrderNumberRetry(() => this.prisma.$transaction(async tx => {
+      const { count } = await tx.mcpCreation.createMany({ data: [operation], skipDuplicates: true });
+      let linkId: number;
+      if (count) {
+        const link = await tx.orderPaymentLink.create({
+          data: { ...reference, yooKassaOrderNumber: randomInt(10_000_000, 100_000_000) },
+          select: { id: true },
+        });
+        linkId = link.id;
+        await tx.mcpCreation.update({ where: { key }, data: { resultId: linkId } });
+      } else {
+        const existing = await tx.mcpCreation.findUniqueOrThrow({ where: { key } });
+        if (!existing.resultId || existing.fingerprint !== operation.fingerprint) {
+          throw new ConflictException('Этот requestId уже использован для другого платежа.');
+        }
+        linkId = existing.resultId;
+      }
+      const link = await tx.orderPaymentLink.findUniqueOrThrow({
+        where: { id: linkId, ...reference },
+        select: { ...PAYMENT_SUMMARY, token: true, yooKassaOrderNumber: true },
+      });
+      if (!link.yooKassaOrderNumber) throw new ConflictException('Нет номера платежа.');
+      return {
+        ...paymentSummary(link), orderNumber: String(link.yooKassaOrderNumber),
+        paymentUrl: paymentPageUrl(link.token, false), created: count === 1,
+      };
+    }));
   }
 
   async details(token: string) {
@@ -212,7 +252,10 @@ export class PaymentsService {
     }));
   }
 
-  async refreshOrder(number: string) {
+  async refreshOrder(number: string, expectedCustomerId?: number) {
+    if (expectedCustomerId !== undefined && (await this.findOrder(number)).bsCustomerId !== expectedCustomerId) {
+      throw new NotFoundException('Платёж клиента не найден');
+    }
     const attempt = await this.prisma.paymentAttempt.findFirst({
       where: { link: { yooKassaOrderNumber: this.orderNumber(number) } }, orderBy: LATEST_ATTEMPT,
     });
@@ -288,7 +331,7 @@ export class PaymentsService {
         delivery_method_data: { type: 'self' }, expires_at: expiresAt!.toISOString(),
       } : {
         ...payment,
-        confirmation: { type: 'redirect', return_url: paymentReturnUrl(link.token) },
+        confirmation: { type: 'redirect', return_url: paymentPageUrl(link.token, true) },
         ...(sbp ? { payment_method_data: { type: 'sbp' } } : {}),
       };
       return tx.paymentAttempt.create({

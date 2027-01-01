@@ -8,6 +8,7 @@ import type { Request, Response } from 'express';
 import { ZodError } from 'zod';
 import { BluesalesApiService, BluesalesError, BluesalesRejectedError } from '../bluesales/bluesales-api.service';
 import { BluesalesSyncService } from '../bluesales/bluesales-sync.service';
+import { PaymentsService } from '../payments/payments.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { McpProblem, publicData } from './helpers';
 import { McpKeys } from './mcp-key';
@@ -31,7 +32,8 @@ export class McpController {
   private readonly pending = new Map<string, Promise<void>>();
 
   constructor(private readonly keys: McpKeys, private readonly db: PrismaService,
-    private readonly api: BluesalesApiService, private readonly sync: BluesalesSyncService) {}
+    private readonly api: BluesalesApiService, private readonly sync: BluesalesSyncService,
+    private readonly payments: PaymentsService) {}
 
   private async exclusive(key: string, work: () => Promise<object>) {
     const next = (this.pending.get(key) ?? Promise.resolve()).then(work);
@@ -53,7 +55,7 @@ export class McpController {
     if (req.headers.origin !== undefined) throw new ForbiddenException();
     const actor = await this.keys.authenticate(req.headers.authorization);
     res.set('Cache-Control', 'no-store');
-    const session = new McpSession(this.db, this.api, this.sync, actor, () => this.keys.check(actor));
+    const session = new McpSession(this.db, this.api, this.sync, actor, () => this.keys.check(actor), this.payments);
     const tools = toolCatalog.filter(t => t.mode !== 'delete' || actor.allowDelete);
     const server = new Server({ name: 'metalica', version: '1.0.0' }, {
       capabilities: { tools: {} },

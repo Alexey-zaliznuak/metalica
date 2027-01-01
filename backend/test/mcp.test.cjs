@@ -153,3 +153,43 @@ test('live catalog scans sparse matches and returns an offset after the selected
   assert.equal(result.nextOffset, 2);
   assert.equal(result.hasMore, true);
 });
+
+test('adding a product selects an exact ID and size and preserves existing items', async () => {
+  const existing = { id: 8, goods: { id: 12 }, quantity: 1, price: 250 };
+  const order = { id: 4, customer, goodsPositions: [existing] };
+  const { run, calls } = fixture((method, data) => {
+    if (method === 'goods.get') return page('goods', [
+      { id: 20, price: 1 }, { id: 22, price: 300, size: 'M' }, { id: 22, price: '395.50', size: 'L' },
+    ]);
+    if (method === 'orders.get') return orders(structuredClone(order));
+    assert.equal(method, 'orders.updateMany');
+    order.goodsPositions = data.goodsPositions.map((row, i) => ({ ...row, id: i + 8 }));
+    return {};
+  });
+  const input = { orderId: 4, version: readCart(order).version, productId: 22 };
+  await assert.rejects(run('add_order_product', input), { code: 'AMBIGUOUS' });
+  await assert.rejects(run('add_order_product', { ...input, productId: 999 }), { code: 'NOT_FOUND' });
+  assert.ok(calls.every(c => c.method === 'goods.get'));
+  const cart = await run('add_order_product', { ...input, size: 'L' });
+  assert.equal(cart.lines[0].price, 250);
+  assert.equal(cart.lines[1].price, 395.5);
+  assert.equal(cart.lines[1].goods.id, 22);
+  assert.equal(cart.lines[1].quantity, 1);
+});
+
+test('missing catalog price requires an explicit price and never defaults to a free item', async () => {
+  const order = { id: 4, customer, goodsPositions: [] };
+  const { run, calls } = fixture((method, data) => {
+    if (method === 'goods.get') return page('goods', [{ id: 22, price: 'уточняйте' }]);
+    if (method === 'orders.get') return orders(structuredClone(order));
+    assert.equal(method, 'orders.updateMany');
+    order.goodsPositions = [{ ...data.goodsPositions[0], id: 1 }];
+    return {};
+  });
+  const input = { orderId: 4, version: readCart(order).version, productId: 22 };
+  await assert.rejects(run('add_order_product', input), { code: 'PRICE_REQUIRED' });
+  assert.equal(calls.length, 1);
+  const cart = await run('add_order_product', { ...input, price: 720 });
+  assert.equal(cart.lines[0].price, 720);
+  assert.equal(calls.filter(c => c.method === 'goods.get').length, 1);
+});

@@ -84,21 +84,25 @@ export default function McpPage() {
     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(0, 1fr) minmax(0, 1fr)' }, gap: 2 }}>
       <Paper variant="outlined" sx={{ p: 2.5, minWidth: 0 }}>
         <Stack spacing={2}>
-          <Stack direction="row" alignItems="center" justifyContent="space-between">
-            <Typography variant="h6">Персональный ключ</Typography>
+          <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1} flexWrap="wrap">
+            <Typography variant="h6">Bearer-ключ для MCP</Typography>
             <Chip size="small" color={key ? 'success' : 'default'} label={key ? 'Активен' : 'Не создан'} />
           </Stack>
+          <Typography variant="body2">
+            <strong>Без срока действия.</strong> Ключ подходит только для MCP и работает после выхода из CRM.
+            Отзыв, перевыпуск или потеря прав администратора отключат его.
+          </Typography>
           {key ? <Stack spacing={0.75}>
             <Typography sx={codeStyle}>mtl_••••••••{key.suffix}</Typography>
             <Typography variant="body2">Создан {date(key.createdAt)}</Typography>
             <Typography variant="body2">{key.lastUsedAt ? 'Последний запрос ' + date(key.lastUsedAt) : 'Запросов ещё не было'}</Typography>
             <Typography variant="body2">Удаление клиентов {key.allowDelete ? 'разрешено' : 'запрещено'}</Typography>
-          </Stack> : <Typography variant="body2">Ключ позволяет читать и менять данные всех клиентов и заказов. Храните его на сервере агента и не передавайте в переписку.</Typography>}
+          </Stack> : <Typography variant="body2">Храните ключ на сервере агента. Не передавайте его в переписку с клиентом.</Typography>}
           <Stack direction="row" gap={1} flexWrap="wrap">
             <Button startIcon={<KeyIcon />} variant="contained" onClick={() => {
               setAllowDelete(key?.allowDelete ?? false)
               setAction('issue')
-            }}>{key ? 'Перевыпустить' : 'Создать ключ'}</Button>
+            }}>{key ? 'Перевыпустить' : 'Создать бессрочный ключ'}</Button>
             {key && <Button color="error" onClick={() => setAction('revoke')}>Отозвать</Button>}
           </Stack>
         </Stack>
@@ -107,7 +111,11 @@ export default function McpPage() {
         <Stack spacing={1.5}>
           <Typography variant="h6">Streamable HTTP</Typography>
           <Typography sx={codeStyle}>{endpoint}</Typography>
-          <Typography variant="body2">Передавайте ключ в заголовке Authorization как Bearer-токен. Подставьте значение METALICA_MCP_KEY на сервере агента.</Typography>
+          <Typography variant="body2">Передавайте ключ в HTTP-заголовке каждого запроса.</Typography>
+          <Box component="code" sx={{ ...codeStyle, bgcolor: 'action.hover', borderRadius: 1, p: 1.25 }}>
+            {'Authorization: Bearer mtl_…'}
+          </Box>
+          <Typography variant="body2">В METALICA_MCP_KEY сохраните сам ключ без префикса Bearer.</Typography>
           <Stack direction="row" gap={1} flexWrap="wrap">
             <Button startIcon={<ContentCopyIcon />} onClick={() => copy(endpoint)}>URL</Button>
             <Button startIcon={<ContentCopyIcon />} onClick={() => copy(config)}>Конфигурация JSON</Button>
@@ -132,11 +140,11 @@ export default function McpPage() {
       </Box>)}
     </Paper>
     <Dialog open={!!action} onClose={() => !busy && setAction(null)}>
-      <DialogTitle>{action === 'revoke' ? 'Отозвать ключ?' : key ? 'Перевыпустить ключ?' : 'Создать ключ?'}</DialogTitle>
+      <DialogTitle>{action === 'revoke' ? 'Отозвать ключ?' : key ? 'Перевыпустить ключ?' : 'Создать бессрочный ключ для MCP?'}</DialogTitle>
       <DialogContent>
         {key && <Typography>Старый ключ сразу перестанет работать.</Typography>}
         {action === 'issue' && <>
-          <Typography>Агент сможет читать и изменять все заказы и карточки клиентов.</Typography>
+          <Typography>Агент сможет читать и изменять все заказы и карточки клиентов, создавать ссылки на оплату и проверять платежи.</Typography>
           <FormControlLabel control={<Checkbox checked={allowDelete} onChange={e => setAllowDelete(e.target.checked)} />}
             label="Разрешить удаление клиентов без заказов" />
         </>}
@@ -149,13 +157,19 @@ export default function McpPage() {
       </DialogActions>
     </Dialog>
     <Dialog open={!!secret} disableEscapeKeyDown>
-      <DialogTitle>Сохраните ключ</DialogTitle>
+      <DialogTitle>Сохраните бессрочный ключ MCP</DialogTitle>
       <DialogContent>
         <Alert severity="warning" sx={{ mb: 2 }}>Ключ показывается один раз. После закрытия окна можно будет только выпустить новый.</Alert>
-        <Box component="pre" sx={{ ...codeStyle, userSelect: 'all' }}>{secret}</Box>
+        <Box component="pre" sx={{ ...codeStyle, userSelect: 'all', bgcolor: 'action.hover', p: 1.5, borderRadius: 1 }}>{secret}</Box>
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ mt: 2 }}>
+          <Button variant="outlined" startIcon={<ContentCopyIcon />} onClick={() => copy(secret)}>Скопировать ключ</Button>
+          <Button variant="outlined" startIcon={<ContentCopyIcon />} onClick={() => copy('Bearer ' + secret)}>Скопировать с Bearer</Button>
+        </Stack>
+        <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
+          Для поля «Токен» используйте сам ключ. Для значения заголовка Authorization скопируйте его с Bearer.
+        </Typography>
       </DialogContent>
       <DialogActions>
-        <Button startIcon={<ContentCopyIcon />} onClick={() => copy(secret)}>Скопировать</Button>
         <Button variant="contained" onClick={() => setSecret('')}>Готово</Button>
       </DialogActions>
     </Dialog>
